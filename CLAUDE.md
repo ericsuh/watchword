@@ -390,8 +390,10 @@ protection and the screens, Credential Exchange, restoring an archive's vaults a
 Linux CI jobs ("CI", below), SQLite on Linux (D3), and the service modules with the check of what may depend on what
 (D1, slice 4a) are built, as are the record of which implementation runs which contract (D2, slice 4b-1), the
 file attributes with the one factory of production services (slice 4b-2), the staging files (4b-3), the network
-(4b-4) and the check of the core's sources (4d-1); the Linux stand-in for the Keychain and the contracts of the other
-ports are **not built yet**, and the pull request that builds each updates this file. These rules bind new code
+(4b-4), the check of the core's sources (4d-1), and the contracts of the sharing, contact, device-local and marker
+stores with the conformance suite of the primitives (slice 5a); the Linux stand-in for the Keychain, the contracts of
+the Keychain, biometric and device-key ports (5b) and the composition test (5c) are **not built yet**, and the pull
+request that builds each updates this file. These rules bind new code
 now, and a change may not move old code away from them:
 
 - **The core** is every module but the services (`WatchwordCommonServices`, `WatchwordAppleServices`,

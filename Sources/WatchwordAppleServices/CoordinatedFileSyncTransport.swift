@@ -103,7 +103,9 @@
                 return try await coordinated(.read([.immediatelyAvailableMetadataOnly]), at: directory) {
                     var listing = try base.listingNow(prefix: prefix)
                     for name in listing.names {
-                        let versions = try Self.conflictVersions(of: base.fileURL(for: name)).count
+                        // A name that cannot be looked at now stays listed as it is, and its fetch says so.
+                        guard let url = try? base.fileURL(for: name) else { continue }
+                        let versions = Self.conflictVersions(of: url).count
                         // The file (or its placeholder) counts as one, unless only renamed copies are left.
                         if versions > 0 { listing.copied[name] = (listing.copied[name] ?? 1) + versions }
                     }
@@ -119,7 +121,7 @@
         {
             let url = try base.fileURL(for: name)
             // As for `fetch`: a file that is not here is asked for and read as absent, with its copies, for now.
-            if try Self.availability(of: url) == .notDownloaded {
+            if try Self.availability(of: url, for: name, in: base) == .notDownloaded {
                 _ = Self.requestDownload(url)
                 return SyncObjectCopies()
             }
@@ -127,7 +129,7 @@
             do {
                 let (found, notHere) = try await coordinated(.read([.withoutChanges]), at: url) {
                     () throws -> (SyncObjectCopies, [URL]) in
-                    if try Self.availability(of: url) == .notDownloaded {
+                    if try Self.availability(of: url, for: name, in: base) == .notDownloaded {
                         _ = Self.requestDownload(url)
                         return (SyncObjectCopies(), [])
                     }
@@ -138,7 +140,14 @@
                     var found = SyncObjectCopies()
                     var notHere: [URL] = []
                     for copy in [url] + (try base.duplicateURLs(for: name)) {
-                        switch try Self.availability(of: copy) {
+                        // One that could not be looked at is unread, like a failed read.
+                        guard let availability = try? Self.availability(of: copy, for: name, in: base),
+                            let kind = try? base.kind(of: copy, for: name)
+                        else {
+                            found.unread += 1
+                            continue
+                        }
+                        switch availability {
                         case .absent: continue
                         case .notDownloaded:
                             _ = Self.requestDownload(copy)
@@ -147,7 +156,7 @@
                         case .local: break
                         }
                         // A link, a directory, one past the count or over the limit: omitted. A failed read: unread.
-                        guard try FileSyncTransport.kind(of: copy) == .file, found.copies.count < maximumCopies else {
+                        guard kind == .file, found.copies.count < maximumCopies else {
                             found.omitted += 1
                             continue
                         }
@@ -172,9 +181,12 @@
                             notHere.append(version.url)
                             continue
                         }
-                        // One over the limit, or past the count: omitted. One whose read failed: unread.
-                        guard found.copies.count < maximumCopies, try FileSyncTransport.kind(of: version.url) == .file
-                        else {
+                        // One over the limit, or past the count: omitted. One whose look or read failed: unread.
+                        guard let kind = try? base.kind(of: version.url, for: name) else {
+                            found.unread += 1
+                            continue
+                        }
+                        guard found.copies.count < maximumCopies, kind == .file else {
                             found.omitted += 1
                             continue
                         }
@@ -234,7 +246,7 @@
             let url = try base.fileURL(for: name)
             // A first look, outside coordination, so that a file known not to be here is not waited for: a coordinated
             // read of it would download it first.
-            switch try Self.availability(of: url) {
+            switch try Self.availability(of: url, for: name, in: base) {
             case .absent: return nil
             case .notDownloaded: return Self.requestDownload(url)
             case .local: break
@@ -243,7 +255,7 @@
             do {
                 return try await coordinated(.read([.withoutChanges]), at: url) {
                     // Again, inside the read: the file may have been evicted since the first look.
-                    switch try Self.availability(of: url) {
+                    switch try Self.availability(of: url, for: name, in: base) {
                     case .absent: return nil
                     case .notDownloaded: return Self.requestDownload(url)
                     case .local: break
@@ -263,7 +275,7 @@
             do {
                 try await coordinated(.write([]), at: url) {
                     // Known to iCloud but not downloaded here: it exists.
-                    if try FileSyncTransport.kind(of: FileSyncTransport.placeholderURL(for: url)) != .missing {
+                    if try base.kind(of: FileSyncTransport.placeholderURL(for: url), for: name) != .missing {
                         throw SyncTransportError.objectExists(name)
                     }
                     try base.createNow(name, contents: contents)
@@ -278,9 +290,16 @@
             let base = base
             do {
                 try await coordinated(.write([.forDeleting]), at: url) {
-                    // The conflict versions go with the object (the renamed copies in `deleteNow`): its author is
-                    // collecting it, which the engine allows only once nobody needs any copy of it (§7.5).
-                    if !Self.conflictVersions(of: url).isEmpty {
+                    // Everything of the object is looked at before any of it goes: here its conflict versions and its
+                    // placeholder, in `deleteNow` its file and the renamed copies.
+                    let versions = Self.conflictVersions(of: url)
+                    for version in versions { _ = try base.kind(of: version.url, for: name) }
+                    let placeholder = FileSyncTransport.placeholderURL(for: url)
+                    let hasPlaceholder = try base.kind(of: placeholder, for: name) == .file
+                    try base.deleteNow(name) {
+                        guard !versions.isEmpty else { return }
+                        // They go with the object: its author is collecting it, which the engine allows only once nobody
+                        // needs any copy of it (§7.5).
                         // A failure here is this object's alone: the engine keeps it and tries again later, and the
                         // rest of the sync goes on (review finding SR23), rather than a raw error ending it.
                         do {
@@ -289,12 +308,8 @@
                             throw SyncTransportError.objectUnreadable(name)
                         }
                     }
-                    try base.deleteNow(name)
                     // An object deleted while only its placeholder is here: the placeholder stands for it.
-                    let placeholder = FileSyncTransport.placeholderURL(for: url)
-                    if try FileSyncTransport.kind(of: placeholder) == .file {
-                        try FileManager.default.removeItem(at: placeholder)
-                    }
+                    if hasPlaceholder { try FileManager.default.removeItem(at: placeholder) }
                 }
             } catch is CoordinationFailure {
                 throw SyncTransportError.unavailable
@@ -315,12 +330,12 @@
         }
 
         /// Whether the object is here to read. Only a regular file's download status is asked; anything else is left
-        /// to `fetchNow`, which refuses it.
-        static func availability(of url: URL) throws -> Availability {
-            switch try FileSyncTransport.kind(of: url) {
+        /// to `fetchNow`, which refuses it. Throws `objectUnreadable` where it could not be looked at.
+        static func availability(of url: URL, for name: String, in base: FileSyncTransport) throws -> Availability {
+            switch try base.kind(of: url, for: name) {
             case .missing:
                 let placeholder = FileSyncTransport.placeholderURL(for: url)
-                return try FileSyncTransport.kind(of: placeholder) == .file ? .notDownloaded : .absent
+                return try base.kind(of: placeholder, for: name) == .file ? .notDownloaded : .absent
             case .file:
                 let values = try? url.resourceValues(forKeys: [
                     .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey,

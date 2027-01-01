@@ -394,12 +394,15 @@ public actor UnreliableScanStore: RecordStore {
     public func eraseAll() async throws { await base.eraseAll() }
 }
 
-/// A device-local store whose writes a test can have fail, over one the test can read. It counts both kinds.
+/// A device-local store whose writes, or whose erasure, a test can have fail, over one the test can read. It counts the
+/// writes of both kinds.
 public actor UnreliableLocalStore: DeviceLocalStore {
     public struct Failure: Error {}
 
     private let base: InMemoryDeviceLocalStore
     private var writesFail = false
+    private var erasureFails = false
+    private var onErasure: (@Sendable () async -> Void)?
     private var onNextWrite: (name: UUID, body: @Sendable () async -> Void)?
     public private(set) var writes = 0
     public private(set) var refusals = 0
@@ -407,6 +410,9 @@ public actor UnreliableLocalStore: DeviceLocalStore {
     public init(_ base: InMemoryDeviceLocalStore) { self.base = base }
 
     public func failWrites(_ fail: Bool) { writesFail = fail }
+    public func failErasure() { erasureFails = true }
+    /// Runs `body` in the next erasure, once, before anything goes.
+    public func onErasure(_ body: @escaping @Sendable () async -> Void) { onErasure = body }
 
     /// Runs `body` in the next write under `name`, once, before its bytes land.
     public func onNextWrite(as name: UUID, _ body: @escaping @Sendable () async -> Void) { onNextWrite = (name, body) }
@@ -425,5 +431,12 @@ public actor UnreliableLocalStore: DeviceLocalStore {
         writes += 1
     }
     public func delete(_ names: [UUID]) async throws { await base.delete(names) }
-    public func deleteAll() async throws { await base.deleteAll() }
+    public func deleteAll() async throws {
+        if let body = onErasure {
+            onErasure = nil
+            await body()
+        }
+        if erasureFails { throw Failure() }
+        await base.deleteAll()
+    }
 }

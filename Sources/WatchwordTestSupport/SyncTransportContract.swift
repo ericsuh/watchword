@@ -52,6 +52,8 @@ public enum SyncTransportContract {
         found += try await immutable(try await make())
         found += try await sizeLimit(try await make())
         found += try await deletion(try await make())
+        found += try await oneOfTwoCreatesWins(try await make())
+        found += try await startingAgainKeepsWhatIsThere(try await make())
         found += try await singleCopies(try await make())
         if let plant {
             let transport = try await make()
@@ -160,25 +162,90 @@ public enum SyncTransportContract {
         return found
     }
 
-    public static func sizeLimit(_ transport: any SyncTransport) async throws -> [String] {
-        try await transport.create(name, contents: Array(repeating: 7, count: 101))
-        do {
-            _ = try await transport.fetch(name, maximumLength: 100)
-            return ["an object over the limit was returned"]
-        } catch SyncTransportError.objectTooLarge(let refused) where refused == name {
-            return []
-        } catch {
-            return ["an object over the limit threw \(error), not objectTooLarge"]
+    /// Of two creates of one name at once, one is taken and its bytes are the object; the other is told `objectExists`.
+    /// Two of a person's devices never write one name, but one device's app and extension, or a retry, can. Which order
+    /// two creates run in is chance, so a transport that looks and then writes can pass one pair; it is asked of
+    /// several, the first of them in an empty store.
+    public static func oneOfTwoCreatesWins(_ transport: any SyncTransport) async throws -> [String] {
+        for sequence: UInt64 in 1...16 {
+            let name = SyncObjectLocation.segment(vaultID: vault, author: deviceA, sequence: sequence).name
+            let found = try await createsAtOnce(name, in: transport)
+            if !found.isEmpty { return found }
         }
+        return []
     }
 
+    private static func createsAtOnce(_ name: String, in transport: any SyncTransport) async throws -> [String] {
+        @Sendable func creates(_ byte: UInt8) async -> Result<UInt8, any Error> {
+            do {
+                try await transport.create(name, contents: [byte])
+                return .success(byte)
+            } catch {
+                return .failure(error)
+            }
+        }
+        async let first = creates(1)
+        async let second = creates(2)
+        let outcomes = await [first, second]
+        var found: [String] = []
+        let taken = outcomes.compactMap { try? $0.get() }
+        if taken.count != 1 { found.append("\(taken.count) of two creates at once were taken") }
+        for case .failure(let error) in outcomes where error as? SyncTransportError != .objectExists(name) {
+            found.append("the create that lost threw \(error), not objectExists")
+        }
+        if let held = try await transport.fetch(name, maximumLength: 100), taken.map({ [$0] }).contains(held) {
+        } else {
+            found.append("the object is not the one whose create was taken")
+        }
+        return found
+    }
+
+    /// `startStoreAgain` makes a store that is gone; over one that is there it takes nothing away (§7.10: another
+    /// device may have answered the same question first).
+    public static func startingAgainKeepsWhatIsThere(_ transport: any SyncTransport) async throws -> [String] {
+        try await transport.create(name, contents: [1])
+        try await transport.startStoreAgain()
+        return try await transport.fetch(name, maximumLength: 100) == [1]
+            ? [] : ["starting the store again lost an object it held"]
+    }
+
+    /// An object of exactly the limit is returned, and a longer one refused by name.
+    public static func sizeLimit(_ transport: any SyncTransport) async throws -> [String] {
+        let contents = [UInt8](repeating: 7, count: 101)
+        try await transport.create(name, contents: contents)
+        var found: [String] = []
+        do {
+            if try await transport.fetch(name, maximumLength: 101) != contents {
+                found.append("an object of the limit was not returned whole")
+            }
+        } catch {
+            found.append("an object of the limit was not returned whole: \(error)")
+        }
+        do {
+            _ = try await transport.fetch(name, maximumLength: 100)
+            found.append("an object over the limit was returned")
+        } catch SyncTransportError.objectTooLarge(let refused) where refused == name {
+        } catch {
+            found.append("an object over the limit threw \(error), not objectTooLarge")
+        }
+        return found
+    }
+
+    /// Deleting takes the object named, once or twice, and no other.
     public static func deletion(_ transport: any SyncTransport) async throws -> [String] {
+        let other = SyncObjectLocation.segment(vaultID: vault, author: deviceA, sequence: 2).name
+        try await transport.create(other, contents: [2])
         try await transport.create(name, contents: [1])
         try await transport.delete(name)
         try await transport.delete(name)
         var found: [String] = []
-        if try await !transport.list(prefix: prefix).isEmpty { found.append("a deleted object is still listed") }
+        let listed = try await transport.list(prefix: prefix)
+        if listed.contains(name) { found.append("a deleted object is still listed") }
         if try await transport.fetch(name, maximumLength: 100) != nil { found.append("a deleted object fetched") }
+        let kept = try await transport.fetch(other, maximumLength: 100)
+        if !listed.contains(other) || kept != [2] {
+            found.append("deleting an object took another")
+        }
         return found
     }
 }

@@ -450,12 +450,21 @@ do not travel in log segments: they are a signed chain of their own, beside the 
   first create makes the zone, never a read, and listing or creating it marks it seen in a `SyncStoreMarker` on this
   device. A zone that is missing once seen was deleted (the person's "delete data" in iCloud settings purges it, and
   CloudKit then says only `zoneNotFound`), so it is `SyncTransportError.storeReset` for every operation, as are
-  `userDeletedZone` and a reset encryption key; it is never recreated or read as empty by a sync, and only the
-  person's choice to start again (`startStoreAgain`, §7.10) recreates it. What a missing zone means is the core's
+  `userDeletedZone` and a reset encryption key; it is not recreated (one order aside, below) or read as empty by a
+  sync, and only the person's choice to start again (`startStoreAgain`, §7.10) recreates it. What a missing zone means
+  is the core's
   (`SyncStoreMarker.missing`): it was never created only where CloudKit does not say that it was deleted or reset *and*
-  the marker can be read and says that this device never saw it. Errors map to the
-  transport's typed errors (`CloudKitErrors`): throttling with CloudKit's `retryAfterSeconds` (`rateLimited`, which
-  `AutoSyncPolicy` honours within its bounds, §7.9), `quotaExceeded`, `notAuthenticated`, the network
+  the marker can be read and says that this device never saw it: a marker that could not be looked for counts as seen
+  (§13.8). **A zone is taken for deleted only if it is missing when asked after this device is known to have seen it**
+  (`SyncStoreMarker.unlessNeverCreated`): of two first creates at once, or a first create and a read, one can miss the
+  zone, the other make it and mark it, and the first then hear that it was seen. So an operation that missed the zone
+  and hears "seen" is asked once more, and only a zone still missing is a reset; the second look never makes one. A
+  listing marks the zone seen at its first page that answers, so one deleted between two pages is a reset too. One order
+  is left in which a deleted zone is made again: a create misses the zone and hears "never seen", another operation then
+  makes and marks it, the person deletes it, and only then does the first create make it (CloudKit has no save of a zone
+  that asks whether it was deleted). Errors
+  map to the transport's typed errors (`CloudKitErrors`): throttling with CloudKit's `retryAfterSeconds` (`rateLimited`,
+  which `AutoSyncPolicy` honours within its bounds, §7.9), `quotaExceeded`, `notAuthenticated`, the network
   (`unavailable`); each stops a sync as being offline does, and the report says which (`transportFailure`). The
   transport reaches CloudKit through `CloudKitDatabase`, a seam over `CKDatabase` that `SystemCloudKitDatabase` only
   forwards, so every decision is tested against a fake. Not built: `CKSyncEngine` (pushes reach the app's
@@ -485,7 +494,16 @@ do not travel in log segments: they are a signed chain of their own, beside the 
   sizes, create-once by hard link) run inside `NSFileCoordinator` accessors through its synchronous forms. A listing is
   a metadata-only coordinated read of the directory it walks; a fetch a coordinated read without changes; a create a
   coordinated write; a delete one for deleting. Its root is `<ubiquity container>/Watchword/<accountID>`, outside
-  `Documents`. A file iCloud has not downloaded — a legacy `.<name>.icloud` placeholder, or a dataless or evicted file
+  `Documents`. **A path is missing only when the file system says that nothing is there, in one look** (`FileItemKind`,
+  which the device-local store uses too, §13.8): a second look, to see what a failed first one meant, saw what another
+  first create had made in between, and refused the name. Whatever else kept it from looking is that object's own
+  failure: `objectUnreadable` for a fetch, a create (which then never goes on to the move that could replace a file) or a
+  delete (which looks at every file of the name, conflict versions included, before any goes, and then removes none), an
+  unread copy for `fetchCopies`, and in a listing the object is
+  still named. A folder that a listing walks and cannot look into is `unavailable`, since every object below it would
+  read as absent; so that nobody can cause that by nesting folders until a path is too long, a listing does not descend
+  below eight components, one more than the layout's deepest name has (one folder that cannot be looked into still does
+  it: accepted, `06-adversarial-review.md` AB1). A file iCloud has not downloaded — a legacy `.<name>.icloud` placeholder, or a dataless or evicted file
   (`ubiquitousItemDownloadingStatus` `notDownloaded`) — is listed, fetched as absent after
   `startDownloadingUbiquitousItem`, and counts as existing for a create; absence is safe, as a stream waits at its gap.
   The download status is checked before the coordinated read, so a file known to be absent is not waited for, and
@@ -4983,8 +5001,16 @@ request. What it opens and what bounds it: `07-supply-chain.md` §2.3.
   under the name is removed, so no write follows a link; a crash in between leaves no record, which reads as none. 0700
   and the directory's backup exclusion are set again before every write. Reads fail closed against A8: only a regular
   file, never through a link, never past the size limit, checked before reading; `deleteAll` removes a link in the
-  directory's place without touching its target. The class and the backup flag come from its `FileAttributePolicy` (§6),
-  so the store itself is portable, and tested on Linux too.
+  directory's place without touching its target. **Absent only when the file system says so**: a record or a directory
+  the store could not look at (a path refused, an I/O error) is an error and never a record that is not there, so a
+  deletion that could not look reports no success. `VaultSession.deleteAccount` then erases the rest and says that these
+  records stayed (`accountCleanupIncomplete`, with any Keychain items); the account is forgotten only once the erasure
+  has ended, with or without an error, so none can be created whose records it would take. **Open:** an erasure that
+  never ends, and a restart (`06-adversarial-review.md` AB2); and `deleteAccount` leaves two more things on the device and
+  says nothing of them: the sharing store (`sharing.sqlite`: the pinned contacts and the membership ledgers) and the
+  marks of which sync stores were seen. No port can erase either whole. `FileSyncStoreMarker`, which keeps its marks in
+  one of these stores, answers "seen" rather than let a store the person deleted be made again (§7.2). The class and the
+  backup flag come from its `FileAttributePolicy` (§6), so the store itself is portable, and tested on Linux too.
 
 Still to come:
 
@@ -5632,10 +5658,11 @@ a port are the ADR guide's "Gaps in the tree today"); the service modules over i
 `WatchwordCommonServices`, and beside it, for tests alone, `WatchwordLinuxServices`; and `Apps/`. `SecureMemory` is
 under all of them, and the test support is in no product. `assert-no-dependencies.sh` holds the manifest to it and
 `assert-portable-core.sh` the sources (`07-supply-chain.md` §2). The two transport ports, the network, file-attribute
-and staging ports, and the record and sync state stores have a shared contract that every implementation is tested against, or is listed with the reason it is
-not (`mise-tasks/test/contract-runs.txt`). The apps get their production services from one factory,
+and staging ports, and every port of the stores (records, sync state, sharing state, verified contacts, device-local
+records, the marker of stores seen) have a shared contract that every implementation is tested against, or is listed with
+the reason it is not (`mise-tasks/test/contract-runs.txt`). The apps get their production services from one factory,
 `ProductionComposition`, and make none themselves. Still to come from that decision: the Linux stand-in for the
-Keychain, and the other ports' contracts.
+Keychain, and the contracts of the three ports about it.
 
 Ports (protocols) injected into the core: milestone 2 has `RecordStore`, `KeychainStore`, `BiometricGate` and
 `WallClock`; randomness is an injected `RandomNumberGenerator`. The device registry adds
@@ -5989,9 +6016,10 @@ declared in `WatchwordCommonServices`: `AppleFileAttributePolicy`, and for tests
 `WatchwordLinuxServices`, with `FileAttributePolicyContract` in `WatchwordCommonServicesTestSupport`. The screens' port
 is `StagingFiles` (§14.1) in `WatchwordPresentation`, with `FileStagingFiles` in `WatchwordCommonServices` and
 `StagingFilesContract` in `WatchwordTestSupport`. `HTTPTransport`'s contract is there too, with `ScriptedHTTPTransport`
-and `StubURLProtocol`, which play one script (`HTTPScriptServer`). The stores' contracts are `RecordStoreContract` and
-`SyncStateStoreContract`, there too. `test` fails if a
-run stops happening or an implementation is not listed (`mise-tasks/test/contract-runs.txt`).
+and `StubURLProtocol`, which play one script (`HTTPScriptServer`). The stores' contracts are there too:
+`RecordStoreContract`, `SyncStateStoreContract`, `SharingStateStoreContract`, `VerifiedContactStoreContract`,
+`DeviceLocalStoreContract` and `SyncStoreMarkerContract`. `test` fails if a run stops happening or an implementation is
+not listed (`mise-tasks/test/contract-runs.txt`).
 
 Milestone 4 adds `KeyBundleDirectory` and `VerifiedContactStore` (§8.4), each with an in-memory implementation in
 `WatchwordSharing`, and in `WatchwordTestSupport` the hostile store and simulated members of the sharing tests

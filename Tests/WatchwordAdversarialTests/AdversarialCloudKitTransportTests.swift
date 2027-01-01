@@ -233,7 +233,10 @@
             let database = databases.make()
             let transport = Transport(database: database, marker: InMemorySyncStoreMarker())
             try await transport.create(Self.name, contents: [7])
+            // Said once, it is contradicted by the transport's second look (docs/02-architecture.md §7.2).
             database.injectFailure(CKError(.zoneNotFound))
+            #expect(try await transport.list(prefix: "") == [Self.name])
+            for _ in 0..<2 { database.injectFailure(CKError(.zoneNotFound)) }
             await #expect(throws: SyncTransportError.storeReset) { try await transport.list(prefix: "") }
             try await transport.startStoreAgain()
             #expect(database.deletedZones.isEmpty)

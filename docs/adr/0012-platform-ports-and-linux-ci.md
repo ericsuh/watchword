@@ -2,8 +2,9 @@
 
 Status: accepted, 2026-12-10. Steps 1 to 3 of the rollout are built, and of step 4 the modules, the record of contract
 runs, the file attributes with the factory, the staging files, the network, the stores' decisions and the check of the
-core's sources. Amends ADR 0001 and ADR 0006. Building or reviewing a slice? The exact rules are in the [detailed
-guide](0012-platform-ports-and-linux-ci-guide.md) (sections D1 to D8).
+core's sources; of step 5, all but the Keychain and the app's assembly. Amends ADR 0001 and ADR 0006. Building or
+reviewing a slice? The exact rules are in the [detailed guide](0012-platform-ports-and-linux-ci-guide.md) (sections D1
+to D8).
 
 ## Bottom line
 
@@ -91,7 +92,8 @@ Each step is its own pull request, built on the one before, except step 4, which
 4. The restructure, in four parts: move the modules (done); add the ports (itself four pull requests: the record of
    contract runs, done; file attributes and the factory, done; staging, done; the network, done); move store decisions
    into the core (done); add the check that enforces the core's rules.
-5. The remaining contracts, the emulated Keychain, and the test of the app's assembly.
+5. In three parts: the stores' contracts and the tests of the primitives (done); the emulated Keychain and the
+   Keychain's contracts; the test of the app's assembly.
 
 ## Alternatives rejected
 

@@ -127,9 +127,11 @@
     /// - **The zone.** A zone that does not exist is empty only while this device has never seen it: the first create
     ///   makes it, and creating it or listing it marks it seen in `marker` (`SyncStoreMarker`, on this device). From
     ///   then on a missing zone was deleted — by the person ("delete data" in iCloud settings), or by a reset — and
-    ///   every operation is `storeReset`; the transport never recreates it, and never lists it as empty. So is
-    ///   `userDeletedZone`, and a zone whose encryption key CloudKit reset. Starting again is the person's decision
-    ///   (§7.10): `startStoreAgain`, which no sync calls, is the one place such a zone is created again. The marker is
+    ///   every operation is `storeReset`; the transport does not recreate it (one order aside, §7.2), and never lists it
+    ///   as empty. An operation that found it missing looks once more when the marker says it was seen, since another may have made it in
+    ///   between (two first creates at once): only a zone that is missing then is a reset. `userDeletedZone`, and a
+    ///   zone whose encryption key CloudKit reset, are one at once. Starting again is the person's decision (§7.10):
+    ///   `startStoreAgain`, which no sync calls, is the one place such a zone is created again. The marker is
     ///   kept, not forgotten: the zone has been seen, and a second deletion is a reset like the first.
     /// - **Errors** map to `SyncTransportError` (`CloudKitErrors`): throttling with its `retryAfterSeconds`, a full
     ///   store, a missing account, the network.
@@ -203,11 +205,15 @@
             try? await marker.markSeen(markerName)
         }
 
-        /// What a missing zone means (`SyncStoreMarker.missing`): nothing yet (`nil`), or a store that was deleted or
-        /// reset.
-        func missingZone(_ error: any Error) async -> SyncTransportError? {
-            guard let zone = CloudKitErrors.zoneNotFound(in: error) else { return nil }
-            return await marker.missing(markerName, saidReset: CloudKitErrors.isReset(zone))
+        /// What `operation` gives, or `nil` where the zone was never created (`SyncStoreMarker.unlessNeverCreated`).
+        /// Throws `storeReset` for a zone that was deleted or reset, and CloudKit's other errors as they are.
+        func inZone<Answer>(_ operation: () async throws -> Answer) async throws -> Answer? {
+            try await marker.unlessNeverCreated(
+                markerName,
+                absence: { error in
+                    guard let zone = CloudKitErrors.zoneNotFound(in: error) else { return nil }
+                    return CloudKitErrors.isReset(zone) ? .reset : .missing
+                }, operation)
         }
 
         /// Starts the zone again after a reset, on the person's confirmed decision to upload again
@@ -343,6 +349,18 @@
                     $0.isEmpty || FileSyncTransport.isValidComponent(String($0))
                 })
             else { throw SyncTransportError.invalidName(prefix) }
+            let listed: Set<String>?
+            do {
+                listed = try await inZone { try await listPages(prefix: prefix) }
+            } catch {
+                throw CloudKitErrors.transportError(for: error, name: prefix)
+            }
+            return listed?.sorted() ?? []  // Never created, and never seen here.
+        }
+
+        /// Every page of one listing, from the first. Throws CloudKit's own error for a page. The first page that answers
+        /// marks the zone seen: one that is gone at a later page was there, and was deleted.
+        private func listPages(prefix: String) async throws -> Set<String> {
             let query = Self.listingQuery(prefix: prefix)
             var names: Set<String> = []
             var cursor: Database.Cursor?
@@ -351,17 +369,10 @@
             repeat {
                 guard pages < maximumPages else { throw SyncTransportError.listingTooLarge(prefix) }
                 pages += 1
-                let page: (matchResults: [(CKRecord.ID, Result<CKRecord, any Error>)], cursor: Database.Cursor?)
-                do {
-                    page = try await database.records(
-                        matching: query, inZoneWith: zoneID, desiredKeys: [Self.nameField], resultsLimit: pageSize,
-                        continuing: cursor)
-                } catch let error where CloudKitErrors.zoneNotFound(in: error) != nil {
-                    if let reset = await missingZone(error) { throw reset }
-                    return []  // Never created, and never seen here.
-                } catch {
-                    throw CloudKitErrors.transportError(for: error, name: prefix)
-                }
+                let page = try await database.records(
+                    matching: query, inZoneWith: zoneID, desiredKeys: [Self.nameField], resultsLimit: pageSize,
+                    continuing: cursor)
+                if pages == 1 { await markZoneSeen() }
                 results += page.matchResults.count
                 guard results <= maximumListedObjects * 2 else { throw SyncTransportError.listingTooLarge(prefix) }
                 for (id, result) in page.matchResults {
@@ -378,23 +389,20 @@
                 guard names.count <= maximumListedObjects else { throw SyncTransportError.listingTooLarge(prefix) }
                 cursor = page.cursor
             } while cursor != nil
-            await markZoneSeen()
-            return names.sorted()
+            return names
         }
 
         public func fetch(_ name: String, maximumLength: Int) async throws -> [UInt8]? {
             let id = try recordID(for: name)
-            let record: CKRecord
+            let found: CKRecord?
             do {
-                record = try await database.record(for: id)
+                found = try await inZone { try await database.record(for: id) }
             } catch let error as CKError where error.code == .unknownItem {
-                return nil
-            } catch let error where CloudKitErrors.zoneNotFound(in: error) != nil {
-                if let reset = await missingZone(error) { throw reset }
                 return nil
             } catch {
                 throw CloudKitErrors.transportError(for: error, name: name)
             }
+            guard let record = found else { return nil }
             guard record.recordID == id, record.recordType == Self.recordType,
                 record[Self.nameField] as? String == name
             else { throw SyncTransportError.invalidName(name) }
@@ -430,16 +438,15 @@
                 record[Self.assetField] = CKAsset(fileURL: file)
             }
             do {
-                try await save(record, name: name)
-            } catch let error where CloudKitErrors.zoneNotFound(in: error) != nil {
-                // Recreated only if this device has never seen it: otherwise the person deleted it.
-                if let reset = await missingZone(error) { throw reset }
-                do {
+                let saved: Bool? = try await inZone {
+                    try await save(record)
+                    return true
+                }
+                if saved == nil {
+                    // Made only if this device has never seen it: otherwise the person deleted it.
                     try await database.saveZone(CKRecordZone(zoneID: zoneID))
                     try? await marker.markSeen(markerName)
-                    try await save(record, name: name)
-                } catch {
-                    throw CloudKitErrors.transportError(for: error, name: name)
+                    try await save(record)
                 }
             } catch {
                 throw CloudKitErrors.transportError(for: error, name: name)
@@ -448,7 +455,7 @@
         }
 
         /// Saves a new record so that it fails if one is there already. Throws the record's own `CKError`.
-        private func save(_ record: CKRecord, name: String) async throws {
+        private func save(_ record: CKRecord) async throws {
             let results:
                 (
                     saveResults: [CKRecord.ID: Result<CKRecord, any Error>],
@@ -468,11 +475,11 @@
         public func delete(_ name: String) async throws {
             let id = try recordID(for: name)
             do {
-                let results = try await database.modifyRecords(
-                    saving: [], deleting: [id], savePolicy: .ifServerRecordUnchanged, atomically: true)
-                if let result = results.deleteResults[id] { try result.get() }
-            } catch let error where CloudKitErrors.zoneNotFound(in: error) != nil {
-                if let reset = await missingZone(error) { throw reset }
+                _ = try await inZone {
+                    let results = try await database.modifyRecords(
+                        saving: [], deleting: [id], savePolicy: .ifServerRecordUnchanged, atomically: true)
+                    if let result = results.deleteResults[id] { try result.get() }
+                }
             } catch {
                 // Gone already: deleted.
                 if CloudKitErrors.isUnknownItem(error) { return }

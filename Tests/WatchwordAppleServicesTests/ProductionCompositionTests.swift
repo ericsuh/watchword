@@ -11,7 +11,7 @@
     @testable import WatchwordKit
 
     /// Where the app's composition puts its files, what it gives the session for the network, and what it refuses. It
-    /// does not unlock anything: a whole path through a composed session is ADR 0012's slice 5.
+    /// does not unlock anything: a whole path through a composed session is ADR 0012's slice 5c.
     @Suite("Production composition")
     struct ProductionCompositionTests {
         private static let configuration = VaultConfiguration(appVersion: "1.0 (1)", autoLock: .default(for: .mac))

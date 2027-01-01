@@ -71,7 +71,7 @@ struct BandTransportContractTests {
 /// The in-memory transport with one obligation broken.
 struct BrokenBandTransport: BandTransport {
     enum Fault: CaseIterable {
-        case ignoresPrefixes, ignoresTokens, ignoresLimits
+        case ignoresPrefixes, ignoresTokens, ignoresLimits, refusesTheLimit, takesTokensOfNothing, saysBothReplaced
 
         /// What the contract says of a transport with this fault.
         var finding: String {
@@ -79,6 +79,9 @@ struct BrokenBandTransport: BandTransport {
             case .ignoresPrefixes: "listing by prefix gave"
             case .ignoresTokens: "a write over a stale token was taken"
             case .ignoresLimits: "a band over the limit was not counted"
+            case .refusesTheLimit: "a band of the limit was not returned whole"
+            case .takesTokensOfNothing: "a write expecting a band was taken where there is none"
+            case .saysBothReplaced: "2 of two replacements at once were taken"
             }
         }
     }
@@ -96,11 +99,22 @@ struct BrokenBandTransport: BandTransport {
     }
 
     func fetch(_ name: String, maximumLength: Int, maximumCopies: Int) async throws -> BandFetch? {
-        await base.fetch(
-            name, maximumLength: fault == .ignoresLimits ? .max : maximumLength, maximumCopies: maximumCopies)
+        let limit =
+            switch fault {
+            case .ignoresLimits: Int.max
+            case .refusesTheLimit: maximumLength - 1
+            default: maximumLength
+            }
+        return await base.fetch(name, maximumLength: limit, maximumCopies: maximumCopies)
     }
 
     func put(_ name: String, contents: [UInt8], expecting token: BandChangeToken?) async throws -> BandChangeToken {
-        try await base.put(name, contents: contents, expecting: token)
+        let isThere = await base.list(prefix: name).contains { $0.name == name }
+        do {
+            return try await base.put(
+                name, contents: contents, expecting: fault == .takesTokensOfNothing && !isThere ? nil : token)
+        } catch BandTransportError.changedSinceLastRead where fault == .saysBothReplaced {
+            return BandChangeToken([])
+        }
     }
 }

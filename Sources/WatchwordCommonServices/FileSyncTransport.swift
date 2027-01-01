@@ -29,6 +29,10 @@ import WatchwordSync
 /// so it counts as a copy that is never readable, and the author never collects that name: storage, not loss, and
 /// nothing A1 could not do by withholding a real conflict version's contents.
 ///
+/// **What could not be looked at is never missing** (`FileItemKind`, §7.3). An object whose file, or a folder on the way
+/// to it, could not be looked at is `objectUnreadable` for every operation, and a listing still names the object. A
+/// folder a listing has to walk and cannot is `unavailable`: every object below it would read as absent.
+///
 /// This is the portable core. On iCloud Drive every access also goes through `NSFileCoordinator`, with an
 /// `NSFilePresenter` for change notification: `WatchwordAppleServices.CoordinatedFileSyncTransport`, which runs the
 /// synchronous forms below (`listNow`, `fetchNow`, `createNow`, `deleteNow`) inside the coordinator's accessor, so
@@ -45,9 +49,17 @@ public struct FileSyncTransport: SyncTransport {
     /// the listing changes: `fetchNow` still finds no file there, and the coordinated wrapper asks for the download.
     public let listsUbiquityPlaceholders: Bool
 
+    private let look: FileItemKind.Look
+
     public init(root: URL, listsUbiquityPlaceholders: Bool = false) {
+        self.init(root: root, listsUbiquityPlaceholders: listsUbiquityPlaceholders, look: FileItemKind.fileSystem)
+    }
+
+    /// Over `look` in place of the file system's own: for a test of what happens around one look.
+    init(root: URL, listsUbiquityPlaceholders: Bool = false, look: @escaping FileItemKind.Look) {
         self.root = root
         self.listsUbiquityPlaceholders = listsUbiquityPlaceholders
+        self.look = look
     }
 
     public func list(prefix: String) async throws -> [String] {
@@ -100,7 +112,7 @@ public struct FileSyncTransport: SyncTransport {
         var start = root
         for component in directoryComponents {
             start.appendPathComponent(component, isDirectory: true)
-            guard try Self.kind(of: start) == .directory else { return SyncListing() }
+            guard try folderKind(of: start) == .directory else { return SyncListing() }
         }
         var names: [String] = []
         var duplicates: [String: Set<String>] = [:]
@@ -120,14 +132,26 @@ public struct FileSyncTransport: SyncTransport {
     private func walk(
         _ directory: URL, relative: [String], into names: inout [String], duplicates: inout [String: Set<String>]
     ) throws {
-        let entries = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        let entries: [String]
+        do {
+            entries = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+            return
+        } catch {
+            throw SyncTransportError.unavailable
+        }
         for entry in entries
         where Self.isValidComponent(entry) || entry.hasSuffix("." + Self.fileExtension)
             || (listsUbiquityPlaceholders && Self.placeholderInner(entry) != nil)
         {
             let url = directory.appendingPathComponent(entry)
-            switch try Self.kind(of: url) {
-            case .directory where Self.isValidComponent(entry):
+            let isFolderName = Self.isValidComponent(entry)
+            // No object is below the deepest folder of the layout. Anyone who can write here can nest folders until a
+            // path is too long to look at, which would end every listing.
+            if isFolderName, relative.count + 2 > Self.maximumComponents { continue }
+            // A file that could not be looked at is there, and its `fetch` says what is wrong with it.
+            switch try isFolderName ? folderKind(of: url) : (try? FileItemKind(at: url, look: look)) ?? .file {
+            case .directory where isFolderName:
                 try walk(url, relative: relative + [entry], into: &names, duplicates: &duplicates)
             case .file where entry.hasSuffix("." + Self.fileExtension):
                 let stem = String(entry.dropLast(Self.fileExtension.count + 1))
@@ -151,7 +175,7 @@ public struct FileSyncTransport: SyncTransport {
 
     public func fetchNow(_ name: String, maximumLength: Int) throws -> [UInt8]? {
         let url = try fileURL(for: name)
-        switch try Self.kind(of: url) {
+        switch try kind(of: url, for: name) {
         case .missing: return nil
         case .file: break
         default: throw SyncTransportError.invalidName(name)
@@ -175,16 +199,23 @@ public struct FileSyncTransport: SyncTransport {
 
     /// The file of `name` and its renamed duplicates, in that order, as bytes: at most `maximumCopies`, each within
     /// `maximumLength`. Anything else under those names (a link, a directory, a file over the limit) is counted as
-    /// omitted, and a file whose read failed as unread (`SyncObjectCopies.unread`: it may be readable at the next
+    /// omitted, and a file whose look or read failed as unread (`SyncObjectCopies.unread`: it may be readable at the next
     /// sync, review finding R11), so one planted entry cannot hide the copies after it. With
     /// `listsUbiquityPlaceholders`, a copy present only as its placeholder is unread too (R18).
     public func fetchCopiesNow(_ name: String, maximumLength: Int, maximumCopies: Int) throws -> SyncObjectCopies {
         // Counted by the rule of `SyncObjectCopies`, as the other transports' loops are: they must agree.
         var found = SyncObjectCopies()
         for url in [try fileURL(for: name)] + (try duplicateURLs(for: name)) {
-            switch try Self.kind(of: url) {
+            guard let kind = try? FileItemKind(at: url, look: look) else {
+                found.unread += 1
+                continue
+            }
+            switch kind {
             case .missing:
-                if listsUbiquityPlaceholders, try Self.kind(of: Self.placeholderURL(for: url)) == .file {
+                // A placeholder that could not be looked at may be there: unread, like one that is.
+                if listsUbiquityPlaceholders,
+                    (try? FileItemKind(at: Self.placeholderURL(for: url), look: look)) ?? .file == .file
+                {
                     found.unread += 1
                 }
                 continue
@@ -223,45 +254,74 @@ public struct FileSyncTransport: SyncTransport {
         do {
             try FileManager.default.linkItem(at: temporary, to: url)
         } catch {
-            if try Self.kind(of: url) != .missing { throw SyncTransportError.objectExists(name) }
+            // Only a name with nothing under it: a move over what could not be looked at might replace it.
+            if try kind(of: url, for: name) != .missing { throw SyncTransportError.objectExists(name) }
             // Some providers (exFAT, SMB, some file-provider domains) have no hard links. A move refuses an existing
             // destination too, though not atomically; under the coordinated iCloud Drive wrapper no other coordinated
             // writer on this device can come between the check and the move.
             do {
                 try FileManager.default.moveItem(at: temporary, to: url)
             } catch {
-                if try Self.kind(of: url) != .missing { throw SyncTransportError.objectExists(name) }
+                if try kind(of: url, for: name) != .missing { throw SyncTransportError.objectExists(name) }
                 throw error
             }
         }
     }
 
     public func deleteNow(_ name: String) throws {
+        try deleteNow(name) {}
+    }
+
+    /// As `deleteNow(_:)`, with `beforeRemoving` run once every file of the name has been looked at and before any goes:
+    /// for what else a wrapper keeps of the object. If it throws, nothing here is removed.
+    public func deleteNow(_ name: String, beforeRemoving: () throws -> Void) throws {
         let url = try fileURL(for: name)
-        // The renamed copies go with the object: only its author deletes it, once nobody needs it (§7.5).
-        for duplicate in try duplicateURLs(for: name) where try Self.kind(of: duplicate) == .file {
-            try FileManager.default.removeItem(at: duplicate)
-        }
-        switch try Self.kind(of: url) {
-        case .missing: return
-        case .file: try FileManager.default.removeItem(at: url)
-        default: throw SyncTransportError.invalidName(name)
-        }
+        // The renamed copies go with the object: only its author deletes it, once nobody needs it (§7.5). All are looked
+        // at before any goes, so a deletion that cannot see one of them takes none.
+        let duplicates = try duplicateURLs(for: name).filter { try kind(of: $0, for: name) == .file }
+        let object = try kind(of: url, for: name)
+        guard object == .file || object == .missing else { throw SyncTransportError.invalidName(name) }
+        try beforeRemoving()
+        for duplicate in duplicates { try FileManager.default.removeItem(at: duplicate) }
+        if object == .file { try FileManager.default.removeItem(at: url) }
     }
 
     // MARK: - Paths
+
+    /// What is at `url`, a file of the object `name` or a folder on the way to it. One that could not be looked at is
+    /// that object's failure alone.
+    public func kind(of url: URL, for name: String) throws -> FileItemKind {
+        do {
+            return try FileItemKind(at: url, look: look)
+        } catch {
+            throw SyncTransportError.objectUnreadable(name)
+        }
+    }
+
+    /// What is at `url`, a folder that a listing walks.
+    private func folderKind(of url: URL) throws -> FileItemKind {
+        do {
+            return try FileItemKind(at: url, look: look)
+        } catch {
+            throw SyncTransportError.unavailable
+        }
+    }
+
+    /// The most components a name can have: one more than the layout's longest, the keys of an account's vaults
+    /// (`AccountObjectLocation.vaultKey`).
+    static let maximumComponents = 8
 
     /// The file for `name`, after checking every component of the name and that no existing directory on the way is a
     /// symbolic link.
     public func fileURL(for name: String) throws -> URL {
         let components = name.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard !components.isEmpty, components.allSatisfy(Self.isValidComponent) else {
-            throw SyncTransportError.invalidName(name)
-        }
+        guard !components.isEmpty, components.count <= Self.maximumComponents,
+            components.allSatisfy(Self.isValidComponent)
+        else { throw SyncTransportError.invalidName(name) }
         var url = root
         for component in components.dropLast() {
             url.appendPathComponent(component, isDirectory: true)
-            switch try Self.kind(of: url) {
+            switch try kind(of: url, for: name) {
             case .missing, .directory: continue
             default: throw SyncTransportError.invalidName(name)
             }
@@ -324,22 +384,5 @@ public struct FileSyncTransport: SyncTransport {
     public static func placeholderURL(for url: URL) -> URL {
         url.deletingLastPathComponent().appendingPathComponent(
             "." + url.lastPathComponent + "." + placeholderSuffix, isDirectory: false)
-    }
-
-    public enum ItemKind: Sendable {
-        case missing, file, directory, other
-    }
-
-    /// What is at `url`, without following a symbolic link in the last component (`attributesOfItem` does not
-    /// traverse one).
-    public static func kind(of url: URL) throws -> ItemKind {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
-            return FileManager.default.fileExists(atPath: url.path) ? .other : .missing
-        }
-        switch attributes[.type] as? FileAttributeType {
-        case .typeRegular?: return .file
-        case .typeDirectory?: return .directory
-        default: return .other
-        }
     }
 }

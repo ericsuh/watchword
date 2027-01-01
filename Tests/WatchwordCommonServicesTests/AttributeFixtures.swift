@@ -41,8 +41,8 @@ enum AttributeFixtures {
         policy.announcements.map { ($0.path as NSString).lastPathComponent + ($0.wasThere ? "+" : "-") }
     }
 
-    /// "Asks before creating" for a SQLite store (ADR 0012, D1), which owes four things: every directory it creates is
-    /// asked for first and created with the answer; the directory has the vault's attributes before the connection
+    /// What a SQLite store owes its files beyond the contract's `asksBeforeCreating` (ADR 0012, D1): every directory it
+    /// creates is created with the answer; the directory has the vault's attributes before the connection
     /// opens, whoever created it; the database files that are there afterwards get them too; and where the directory, or
     /// one of the database's files, cannot be protected, no store is returned.
     static func checkDatabase<Store>(
@@ -59,9 +59,6 @@ enum AttributeFixtures {
         #expect(
             Set(try FileManager.default.contentsOfDirectory(atPath: directory.path)) == Set(files),
             "an open database has all three", sourceLocation: sourceLocation)
-        #expect(
-            try creating.violations(under: fresh, purpose: "vault", database: name) == [],
-            sourceLocation: sourceLocation)
         #expect(
             names(of: creating) == ["Library-", "Watchword-", "Watchword+"] + files.map { $0 + "+" },
             sourceLocation: sourceLocation)

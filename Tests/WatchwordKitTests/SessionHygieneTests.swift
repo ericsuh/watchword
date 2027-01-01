@@ -135,6 +135,42 @@ struct SessionHygieneTests {
         #expect(await !fixture.keychain.contains(.deviceLocalSecret(accountID: accountID)))
     }
 
+    /// What is left behind is said, and keeps nothing else from going.
+    @Test("an account deletion that could not erase this device's records says so, and erases the rest")
+    func erasureFails() async throws {
+        let local = InMemoryDeviceLocalStore()
+        let failing = UnreliableLocalStore(local)
+        let fixture = await HygieneSessionFixture(local: local, localStore: failing)
+        _ = try await fixture.session.createAccount(password: TestVault.password)
+        await failing.failErasure()
+        await #expect(throws: VaultError.accountCleanupIncomplete(keychainItems: 0, deviceRecords: true)) {
+            try await fixture.session.deleteAccount(password: TestVault.password)
+        }
+        #expect(try await fixture.session.state() == .noAccount)
+        #expect(await fixture.keychain.isEmpty)
+    }
+
+    /// The erasure takes every record of the device's, whoever wrote it. The new account is begun while it waits.
+    @Test("no account is created until an account deletion's erasure of this device's records has ended")
+    func createdDuringErasure() async throws {
+        let local = InMemoryDeviceLocalStore()
+        let store = UnreliableLocalStore(local)
+        let fixture = await HygieneSessionFixture(local: local, localStore: store)
+        let session = fixture.session
+        _ = try await session.createAccount(password: TestVault.password)
+        try await confirmation { refused in
+            await store.onErasure {
+                await #expect(throws: VaultError.accountAlreadyExists) {
+                    _ = try await session.createAccount(password: TestVault.password)
+                }
+                refused()
+            }
+            try await session.deleteAccount(password: TestVault.password)
+        }
+        #expect(try await session.state() == .noAccount)
+        _ = try await session.createAccount(password: TestVault.password)
+    }
+
     /// The device secret (`KeychainItem.deviceLocalSecret`) is made at the first unlock and kept only in this device's
     /// Keychain. A store restored onto other hardware arrives without it, as here: its sealed records open as nothing,
     /// so everything is due again, and a new secret is made.

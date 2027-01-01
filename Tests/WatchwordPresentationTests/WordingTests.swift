@@ -52,6 +52,19 @@ struct WordingTests {
         }
     }
 
+    @Test("an erased account that left something on the device says what, and only that")
+    func accountCleanupIncomplete() {
+        func words(_ keychainItems: Int, _ deviceRecords: Bool) -> String {
+            ErrorWording.message(
+                for: VaultError.accountCleanupIncomplete(keychainItems: keychainItems, deviceRecords: deviceRecords))
+        }
+        let (keys, records, both) = (words(2, false), words(0, true), words(1, true))
+        for text in [keys, records, both] { #expect(text.contains("was erased from this device")) }
+        #expect(keys.contains("Keychain") && !keys.contains("password checks"))
+        #expect(!records.contains("Keychain") && records.contains("password checks"))
+        #expect(both.contains("Keychain") && both.contains("password checks"))
+    }
+
     @Test("a sync stopped by a newer format says to update the app (ADR 0009)")
     func updateRequired() {
         var vault = SyncReport()

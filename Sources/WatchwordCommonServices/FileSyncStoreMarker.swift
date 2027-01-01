@@ -4,8 +4,8 @@ import WatchwordSync
 /// A `SyncStoreMarker` as files: one empty file per store, `<store>.seen`, in a directory of its own beside the
 /// device-local records (`AppContainer`), under the same checks and file attributes as `FileDeviceLocalStore` (the whole
 /// path below the container, never through a link; never in a backup, which would bring a marker to a device that has
-/// seen no store). A store name is letters, digits and `-` only. Anything but a regular file under a
-/// marker's name counts as seen: when in doubt, never recreate.
+/// seen no store). A store name is 1 to 64 letters, digits and `-`. Anything but a regular file under a marker's name
+/// counts as seen, and so does a name it could not look under: when in doubt, never recreate.
 public struct FileSyncStoreMarker: SyncStoreMarker {
     public let store: FileDeviceLocalStore
 
@@ -52,7 +52,7 @@ public struct FileSyncStoreMarker: SyncStoreMarker {
         } catch is MarkerNameError {
             throw MarkerNameError.invalid(name)
         } catch {
-            return true  // A link or a directory under the name, or a path replaced: never recreate.
+            return true  // A link or a directory under the name, a path replaced or not looked at: never recreate.
         }
     }
 

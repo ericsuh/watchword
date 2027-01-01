@@ -16,11 +16,13 @@ package enum SyncStateStoreContract {
         package let second: any SyncStateStore
         /// The most entries of one digest the store adds, where it finds an entry by its digest.
         package let maximumPerDigest: Int?
+        package let files: CreatedFiles
 
-        package init(store: Store, second: any SyncStateStore, maximumPerDigest: Int?) {
+        package init(store: Store, second: any SyncStateStore, maximumPerDigest: Int?, files: CreatedFiles) {
             self.store = store
             self.second = second
             self.maximumPerDigest = maximumPerDigest
+            self.files = files
         }
     }
 
@@ -49,7 +51,14 @@ package enum SyncStateStoreContract {
         found += try await decidesInTheStepThatWrites(try await make())
         found += try await removesNothingRecordedMeanwhile(try await make())
         found += try await erasesEverything(try await make())
+        found += try await asksBeforeCreating(try await make())
         return found
+    }
+
+    /// Every file and directory was named to the file-attribute policy before it existed (ADR 0012, D1).
+    package static func asksBeforeCreating<Store: SyncStateStore>(_ subject: Subject<Store>) async throws -> [String] {
+        try await subject.store.saveState(StateStoreFixtures.state())
+        return try subject.files.violations()
     }
 
     /// The state of a vault reads back with every field, and is replaced whole.
