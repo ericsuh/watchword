@@ -97,7 +97,7 @@ extension VaultSession {
 
     /// After a check of `item` this device completed: writes this device's observation into the item's scan-status
     /// record, so that the vault's other devices need not repeat it (owner decision 10). Only with sync configured,
-    /// only where this device may write (a read-only member of a shared vault writes nothing; nor does a deleted vault),
+    /// only where this device may write (a former member of a shared vault writes nothing; nor does a deleted vault),
     /// only for the version the ledger's entry is for, and only while still unlocked. Bindings are under the vault's
     /// current key. A failure is not an error: the result stays in this device's ledger, and the next check writes
     /// again.

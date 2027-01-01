@@ -309,7 +309,7 @@ struct VerificationAndInvitationTests {
         let household = setup.household
         _ = try await household.contact(setup.guest)
         let invitation = try await OutgoingInvitation.begin(
-            vaultID: household.vaultID, inviting: setup.guest.accountID, as: .readOnly, directory: setup.directory,
+            vaultID: household.vaultID, inviting: setup.guest.accountID, as: .readWrite, directory: setup.directory,
             contacts: household.contacts)
         guard case .verified(let contact) = invitation.state else {
             Issue.record("expected the pinned contact")
@@ -324,7 +324,7 @@ struct VerificationAndInvitationTests {
         }
         await #expect(throws: SharingError.unknownAccount(household.outsider.accountID)) {
             _ = try await OutgoingInvitation.begin(
-                vaultID: household.vaultID, inviting: household.outsider.accountID, as: .readOnly,
+                vaultID: household.vaultID, inviting: household.outsider.accountID, as: .readWrite,
                 directory: setup.directory, contacts: household.contacts)
         }
     }

@@ -102,11 +102,11 @@ extension AdversarialSharedVaultTests {
     }
 }
 
-// Review finding Z137: a read-only member's object in another member's stream squatted there for good.
+// Review finding Z137: a member's object in another member's stream squatted there for good.
 extension AdversarialSharedVaultTests {
-    /// Threat: a member the vault never let write (read-only from the start, A4), with a device registered under the
+    /// Threat: a member (A4; Z137's had never been allowed to write), with a device registered under the
     /// victim's device ID (S33), who signs one segment a little past the victim's head in the victim's stream,
-    /// carrying a deletion of an item in the vault. Nothing that member signs counts, so every device refused the
+    /// carrying a deletion of an item in the vault. Nothing that member signed counted, so every device refused the
     /// object as it downloaded it and waited at it, and never staged it, so no device ever stepped over it. Z30 kept
     /// the victim publishing until it reached that number; from there every sync met the planted name
     /// (`ownStreamConflict`), for good, the victim's later work reached nobody, its deletions were held back in every
@@ -116,8 +116,8 @@ extension AdversarialSharedVaultTests {
     /// number it occupies the victim's stream stops, as at any object anyone can create there (A1), and says so at
     /// every sync (never "Up to date."): its deletions elsewhere wait for its work there (F7.6), nothing is marked
     /// sent, and it all goes out once the object is gone.
-    @Test("a read-only member's segment in another member's stream counts nowhere, and the stream waits visibly")
-    func readOnlyMemberPlantIsSteppedOver() async throws {
+    @Test("a member's segment in another member's stream counts nowhere, and the stream waits visibly")
+    func memberPlantCountsNowhere() async throws {
         let household = SharedVaultHousehold()
         let owner = try await household.account(seed: 3240)
         let vaultID = try await owner.session.createVault(name: "Household").id
@@ -125,7 +125,7 @@ extension AdversarialSharedVaultTests {
         let victim = try await household.account(seed: 3241)
         let reader = try await household.account(seed: 3242)
         try await owner.invite(victim, to: vaultID, as: .readWrite, owner: owner)
-        try await owner.invite(reader, to: vaultID, as: .readOnly, owner: owner)
+        try await owner.invite(reader, to: vaultID, as: .readWrite, owner: owner)
         let bank = try await victim.session.save(Self.bank(in: vaultID))
         try await Self.syncAll([owner, victim, reader])
         let victimDevice = try await Self.deviceID(of: victim)

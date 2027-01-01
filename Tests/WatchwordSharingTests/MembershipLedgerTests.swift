@@ -23,7 +23,7 @@ struct MembershipLedgerTests {
     @Test("records arrive in any order, any number of times, and the same chain results")
     func orderDoesNotMatter() async throws {
         var household = try await SharingHousehold.make()
-        try household.rotate(.removal(household.reader.accountID), by: household.administrator)
+        try household.rotate(.removal(household.secondWriter.accountID), by: household.administrator)
         try household.rotate(.routine, by: household.owner)
         let records = household.ledger.chain.map(\.encoded)
         var generator = SeededGenerator(seed: TestEnvironment.seed(fallback: 11))
@@ -105,10 +105,10 @@ struct MembershipLedgerTests {
     static func softFork(_ household: inout SharingHousehold) async throws -> (lower: [UInt8], higher: [UInt8]) {
         let second = try SharingParty(seed: 60)
         try await household.add(second, as: .administrator, by: household.owner)
-        let one = try household.ledger.proposeRoleChange(
-            of: household.reader.accountID, to: .readWrite, signedBy: household.administrator.keyset)
-        let two = try household.ledger.proposeRoleChange(
-            of: household.writer.accountID, to: .readOnly, signedBy: second.keyset)
+        let one = try household.ledger.proposeAddition(
+            of: await household.contact(household.outsider), as: .readWrite, signedBy: household.administrator.keyset)
+        let two = try household.ledger.proposeAddition(
+            of: await household.contact(household.outsider), as: .readWrite, signedBy: second.keyset)
         return one.hash < two.hash ? (one.encoded(), two.encoded()) : (two.encoded(), one.encoded())
     }
 
@@ -205,10 +205,11 @@ struct MembershipLedgerTests {
     @Test("a proposal is awaiting publication, adopted or superseded, read from the ledger")
     func proposalStatus() async throws {
         let household = try await SharingHousehold.make()
-        let admins = try household.ledger.proposeRoleChange(
-            of: household.writer.accountID, to: .readOnly, signedBy: household.administrator.keyset)
+        let guest = try await household.contact(household.outsider)
+        let admins = try household.ledger.proposeAddition(
+            of: guest, as: .readWrite, signedBy: household.administrator.keyset)
         let removal = try RotationPlanner.plan(
-            .removal(household.reader.accountID), ledger: household.ledger, signedBy: household.owner.keyset)
+            .removal(household.secondWriter.accountID), ledger: household.ledger, signedBy: household.owner.keyset)
         var device = household.ledger
         #expect(device.status(of: admins) == .awaitingPublication)
 
@@ -219,16 +220,14 @@ struct MembershipLedgerTests {
         #expect(device.status(of: removal.proposal) == .adopted)
 
         // Proposed again on the new head, it is a different record, and is adopted.
-        let again = try device.proposeRoleChange(
-            of: household.writer.accountID, to: .readOnly, signedBy: household.administrator.keyset)
+        let again = try device.proposeAddition(of: guest, as: .readWrite, signedBy: household.administrator.keyset)
         #expect(again.hash != admins.hash && device.status(of: again) == .awaitingPublication)
         device.ingest([again.encoded()])
         #expect(device.status(of: again) == .adopted && device.status(of: admins) == .superseded)
 
         // What has happened by other means is not proposed twice, and another vault's record is nobody's proposal.
-        #expect(throws: MembershipError.roleUnchanged) {
-            _ = try device.proposeRoleChange(
-                of: household.writer.accountID, to: .readOnly, signedBy: household.administrator.keyset)
+        #expect(throws: MembershipError.memberAlreadyPresent(guest.bundle.accountID)) {
+            _ = try device.proposeAddition(of: guest, as: .readWrite, signedBy: household.administrator.keyset)
         }
         let other = try await SharingHousehold.make(seed: 2)
         #expect(device.status(of: other.ledger.chain[1].record) == .superseded)
@@ -238,9 +237,9 @@ struct MembershipLedgerTests {
     func retentionLimit() async throws {
         var household = try await SharingHousehold.make()
         let fork = household
-        // The household goes on; the reader's removal by the administrator then loses to a longer branch.
+        // The household goes on; a member's removal by the administrator then loses to a longer branch.
         let removal = try RotationPlanner.plan(
-            .removal(household.reader.accountID), ledger: fork.ledger, signedBy: fork.administrator.keyset)
+            .removal(household.secondWriter.accountID), ledger: fork.ledger, signedBy: fork.administrator.keyset)
         try household.rotate(.routine, by: household.administrator)
         try household.rotate(.routine, by: household.administrator)
 
@@ -255,7 +254,7 @@ struct MembershipLedgerTests {
         #expect(report.rejected.isEmpty && report.outranked.count == limit + 41)
         #expect(ledger.branches.count == limit && report.forgotten == 41)
         #expect(ledger.holds(removal.recordHash), "a removal that is owed is the last thing let go")
-        #expect(ledger.owedRemovals.map(\.accountID) == [household.reader.accountID])
+        #expect(ledger.owedRemovals.map(\.accountID) == [household.secondWriter.accountID])
 
         // What is kept is still a tree, and survives a restart.
         let restored = try MembershipLedger.restore(
@@ -274,9 +273,10 @@ struct MembershipLedgerTests {
         for seed in UInt64(1)...6 {
             var household = try await SharingHousehold.make(seed: seed)
             let owners = try household.ledger.proposeRoleChange(
-                of: household.reader.accountID, to: .readWrite, signedBy: household.owner.keyset)
-            let admins = try household.ledger.proposeRoleChange(
-                of: household.writer.accountID, to: .readOnly, signedBy: household.administrator.keyset)
+                of: household.secondWriter.accountID, to: .administrator, signedBy: household.owner.keyset)
+            let admins = try household.ledger.proposeAddition(
+                of: await household.contact(household.outsider), as: .readWrite,
+                signedBy: household.administrator.keyset)
 
             var first = household.ledger
             first.ingest([admins.encoded()])
@@ -322,9 +322,9 @@ struct MembershipLedgerTests {
     func ownerOnTwoDevices() async throws {
         let household = try await SharingHousehold.make()
         let a = try household.ledger.proposeRoleChange(
-            of: household.reader.accountID, to: .readWrite, signedBy: household.owner.keyset)
+            of: household.secondWriter.accountID, to: .administrator, signedBy: household.owner.keyset)
         let b = try household.ledger.proposeRoleChange(
-            of: household.writer.accountID, to: .readOnly, signedBy: household.owner.keyset)
+            of: household.administrator.accountID, to: .readWrite, signedBy: household.owner.keyset)
         let winner = min(a.hash, b.hash)
         for order in [[a, b], [b, a]] {
             var ledger = household.ledger
@@ -340,7 +340,7 @@ struct MembershipLedgerTests {
     @Test("a ledger written to disk and read back is the same ledger")
     func persistence() async throws {
         var household = try await SharingHousehold.make()
-        try household.rotate(.removal(household.reader.accountID), by: household.owner)
+        try household.rotate(.removal(household.secondWriter.accountID), by: household.owner)
         let writer = household.writer
         let ledger = try Self.join(household, household.ledger.chain.map(\.encoded))
 
@@ -390,7 +390,7 @@ struct MembershipLedgerTests {
         let owner = Self.ownerContact(household)
         #expect(throws: LedgerError.checkpointInvalid) {
             _ = try MembershipLedger.restore(
-                blob, vaultID: household.vaultID, owner: owner, account: household.reader.bundle)
+                blob, vaultID: household.vaultID, owner: owner, account: household.secondWriter.bundle)
         }
         #expect(throws: LedgerError.checkpointInvalid) {
             _ = try MembershipLedger.restore(blob, vaultID: UUID(), owner: owner, account: household.writer.bundle)

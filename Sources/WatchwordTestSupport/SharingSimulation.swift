@@ -394,10 +394,7 @@ public struct SimulatedMember: Sendable {
         let ledger = try ledger(vault)
         switch operation {
         case .changeRole(let account, let role):
-            // On the new head, with a cut taken now.
-            let cut =
-                ledger.requiresWriteCut(changingRoleOf: account, to: role) ? try writeCut(for: account, in: vault) : nil
-            return try? ledger.proposeRoleChange(of: account, to: role, writeCut: cut, signedBy: keyset)
+            return try? ledger.proposeRoleChange(of: account, to: role, signedBy: keyset)
         case .addMember(let account, let role):
             // The invitation over again, from the pin: the key may have changed on the winning branch, so the grant
             // is made again too.
@@ -744,15 +741,10 @@ public struct SimulatedMember: Sendable {
 
     // MARK: - Role changes, removal, leaving, rotation
 
-    /// Changes a member's role: a sync pass first (so the record is built on the newest head, and what the member
-    /// wrote so far has been fetched), then, if the change makes them read-only, the cut that says which of their
-    /// writes count, then the record.
+    /// Changes a member's role: a sync pass first, so that the record is built on the newest head, then the record.
     public mutating func changeRole(of account: UUID, to role: MemberRole, in vault: UUID) async throws {
         try await sync(vault)
-        let ledger = try ledger(vault)
-        let cut =
-            ledger.requiresWriteCut(changingRoleOf: account, to: role) ? try writeCut(for: account, in: vault) : nil
-        let record = try ledger.proposeRoleChange(of: account, to: role, writeCut: cut, signedBy: keyset)
+        let record = try ledger(vault).proposeRoleChange(of: account, to: role, signedBy: keyset)
         try await propose(record, in: vault)
     }
 
@@ -762,10 +754,7 @@ public struct SimulatedMember: Sendable {
     public mutating func planRotation(_ reason: RotationReason, in vault: UUID) async throws -> RotationPlan {
         try await mergeItems(in: vault)
         let ledger = try ledger(vault)
-        var cut: WriteCut?
-        if let account = reason.departingAccount, ledger.requiresWriteCut(removing: account) {
-            cut = try writeCut(for: account, in: vault)
-        }
+        let cut = try reason.departingAccount.map { try writeCut(for: $0, in: vault) }
         let plan = try RotationPlanner.plan(
             reason, ledger: ledger, memberKeys: try await ledger.checkMemberKeys(against: contacts), writeCut: cut,
             signedBy: keyset, using: &generator)

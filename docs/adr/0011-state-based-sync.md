@@ -51,7 +51,7 @@ About 255 of the roughly 620 rows in the review log come from the first three.
 
 ## What is left
 
-1. **Members:** every member may edit and rename; the read-only role goes.
+1. **Members: done.** Every member may edit and rename; the read-only role is gone.
 2. **The engine:** connect the prototype to the app, store its state, add the other kinds of record, and accept a
    member's files only while they are a member.
 3. **Delete** the log engine, write cuts, the judging of merged work, and the special handling of restores, with the

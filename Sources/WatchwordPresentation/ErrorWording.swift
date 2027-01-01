@@ -230,8 +230,6 @@ public enum ErrorWording {
             return "That vault is not shared."
         case .writeRefused(let refusal):
             return readOnly(refusal)
-        case .renameRefused:
-            return renameRefused
         case .notOwner:
             return "Only the vault's owner can delete it. Leave it instead."
         case .awaitingKey:
@@ -299,14 +297,9 @@ public enum ErrorWording {
         }
     }
 
-    /// Why a member who may edit a shared vault cannot rename it (docs/02-architecture.md §8.7).
-    public static let renameRefused = "Only this vault's owner or an administrator can rename it."
-
     /// Why a shared vault is read-only for this account (PRD F4.5; docs/02-architecture.md §8.9).
     public static func readOnly(_ refusal: WriteRefusal) -> String {
         switch refusal {
-        case .readOnly:
-            return "You can read this shared vault but not change it."
         case .notAMember:
             return "You are no longer a member of this shared vault."
         case .vaultDeleted:

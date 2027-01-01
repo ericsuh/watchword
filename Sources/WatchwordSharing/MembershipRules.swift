@@ -9,14 +9,18 @@ import WatchwordCrypto
 /// | Operation | Signer |
 /// | --- | --- |
 /// | `createVault` (epoch 0 only) | the owner |
-/// | `addMember` as read-write or read-only; `removeMember` and `memberLeft` of a member who is not an administrator; `changeRole` between read-write and read-only; `rotateKey` | the owner or an administrator |
+/// | `addMember` as read-write; `removeMember` and `memberLeft` of a member who is not an administrator; `rotateKey` | the owner or an administrator |
 /// | `addMember` as administrator; `removeMember` and `memberLeft` of an administrator; `changeRole` to or from administrator; `deleteVault` | the owner |
 /// | anything that removes, re-roles or replaces the owner | nobody |
 ///
-/// The roles also decide what a member may write to the vault itself (docs/02-architecture.md §8.7): any member who
-/// is not read-only writes items, and only the owner and administrators write the vault's description (its name).
-/// Neither is cryptography; `MembershipLedger.writeStanding(of:)` and `administratorStanding(of:)` are what every
-/// device judges another account's work by.
+/// The roles decide nothing else: every member writes the vault, its description (the vault's name) included, and
+/// nobody else does (docs/02-architecture.md §8.7). That is no cryptography; `MembershipLedger.writeStanding(of:)` is
+/// what every device judges another account's work by.
+///
+/// A chain from before the read-only role was retired may hold a change between read-write and read-only, signed by
+/// the owner or an administrator. Both are read as read-write now (`MemberRole.init(recordByte:)`), so the record is
+/// accepted as a change that changes nothing, and the write cut a demotion carried is read and not used: refusing
+/// either would cut the chain off there, and a removal signed after it with it. Nothing signs such a record any more.
 ///
 /// Two consequences the rest of the design leans on. The set of accounts that may sign changes only in records the
 /// owner signed, so a former administrator's signature can never outrank the record that ended their authority
@@ -57,9 +61,8 @@ enum MembershipRules {
     /// Verifies `record` as the successor of `previous` and returns the state it produces.
     ///
     /// Order: the checks that cost nothing (position in the chain, the signer's standing, what the operation is
-    /// allowed to do, the shape of the key change, a write cut only where a permission to write or an administrator
-    /// role ends), then the
-    /// record's signature, and only then anything that costs work or validates material the record brought with it
+    /// allowed to do, the shape of the key change, a write cut only where a membership ends), then the record's
+    /// signature, and only then anything that costs work or validates material the record brought with it
     /// (whether its branch used the key before, a new member's key bundle, a leave request). Unsigned junk therefore
     /// costs exactly one signature check and nothing more (review finding S22); `signatureChecks` counts them.
     static func nextState(
@@ -84,8 +87,9 @@ enum MembershipRules {
         }
         try authorise(record.operation, by: signer, in: previous)
         try checkKeyChange(of: record, after: previous)
-        guard accountWhoseWorkIsCut(by: record.operation, in: previous) != nil || record.writeCut == .nothing
-        else { throw MembershipError.unexpectedWriteCut }
+        guard mayCarryWriteCut(record.operation) || record.writeCut == .nothing else {
+            throw MembershipError.unexpectedWriteCut
+        }
         signatureChecks += 1
         try verifySignature(of: record, signingKey: signer.bundle.signingKey)
 
@@ -132,7 +136,8 @@ enum MembershipRules {
         case .changeRole(let account, let role):
             guard let target = state.member(account) else { throw MembershipError.memberNotFound(account) }
             guard target.role != .owner, role != .owner else { throw MembershipError.ownerIsFixed }
-            guard target.role != role else { throw MembershipError.roleUnchanged }
+            // Read-write to read-write is an older chain's change to or from read-only (the type's documentation).
+            guard target.role != role || role == .readWrite else { throw MembershipError.roleUnchanged }
             guard (target.role != .administrator && role != .administrator) || isOwner else {
                 throw MembershipError.ownerOnly
             }
@@ -143,52 +148,20 @@ enum MembershipRules {
         }
     }
 
-    /// The account whose permission to write ends when `operation` is applied to `previous`, if it ends anyone's: a
-    /// member who could write and is removed, leaves, or is made read-only. That record carries a `WriteCut` (§8.7).
-    static func accountLosingWritePermission(by operation: MembershipRecord.Operation, in previous: MembershipState)
-        -> UUID?
-    {
-        let account: UUID
+    /// The account whose membership `operation` ends, and with it its permission to write: that record carries a
+    /// `WriteCut` (§8.7), and no other is signed with one.
+    static func departingAccount(of operation: MembershipRecord.Operation) -> UUID? {
         switch operation {
-        case .removeMember(let removed), .memberLeft(let removed, _):
-            account = removed
-        case .changeRole(let changed, let role):
-            guard !role.mayWrite else { return nil }
-            account = changed
-        case .createVault, .addMember, .rotateKey, .deleteVault:
-            return nil
+        case .removeMember(let account), .memberLeft(let account, _): return account
+        case .createVault, .addMember, .changeRole, .rotateKey, .deleteVault: return nil
         }
-        return previous.member(account)?.role.mayWrite == true ? account : nil
     }
 
-    /// The account whose administrator role ends when `operation` is applied to `previous`, if it ends anyone's: an
-    /// administrator who is removed, leaves, or is given another role, read-write included. That record carries a
-    /// `WriteCut` too, because what only an administrator may write (the vault's description) counts, once the role
-    /// has ended, exactly as far as that cut (§8.7). The owner's role never ends.
-    static func accountLosingAdministratorRole(by operation: MembershipRecord.Operation, in previous: MembershipState)
-        -> UUID?
-    {
-        let account: UUID
-        switch operation {
-        case .removeMember(let removed), .memberLeft(let removed, _):
-            account = removed
-        case .changeRole(let changed, let role):
-            guard !role.isAdministrator else { return nil }
-            account = changed
-        case .createVault, .addMember, .rotateKey, .deleteVault:
-            return nil
-        }
-        return previous.member(account)?.role.isAdministrator == true ? account : nil
-    }
-
-    /// The account whose work `operation`'s record settles with a `WriteCut`: the one whose permission to write
-    /// ends, or whose administrator role ends, or both (one account, one cut). Every other record carries none, so
-    /// that a record has one encoding.
-    static func accountWhoseWorkIsCut(by operation: MembershipRecord.Operation, in previous: MembershipState)
-        -> UUID?
-    {
-        accountLosingWritePermission(by: operation, in: previous)
-            ?? accountLosingAdministratorRole(by: operation, in: previous)
+    /// Whether a record of `operation` may hold a `WriteCut` at all: one that ends a membership, and an older chain's
+    /// change of role, whose cut nothing reads (the type's documentation).
+    private static func mayCarryWriteCut(_ operation: MembershipRecord.Operation) -> Bool {
+        if case .changeRole = operation { return true }
+        return departingAccount(of: operation) != nil
     }
 
     /// Principle 5: a removal or departure always introduces a key the departed member never held, and nothing else

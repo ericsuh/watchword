@@ -40,7 +40,7 @@ public struct ForgedRecord: Sendable {
     public var operation: [UInt8]
     public var vaultKeyID: UUID
     public var keyEpoch: UInt64
-    /// The write cut, as bytes. Empty is what an honest record carries where no permission to write ends, and a
+    /// The write cut, as bytes. Empty is what an honest record carries where no membership ends, and a
     /// legitimate cut ("nothing") where one does.
     public var writeCut: [UInt8] = []
     public var entries: [ForgedEntry]
@@ -146,13 +146,13 @@ public struct ForgedRecord: Sendable {
     }
 }
 
-/// A shared vault with one member of each role and real keys, driven directly (no store, no simulation): the owner,
-/// an administrator, a read-write member and a read-only member, with an outsider who was never invited.
+/// A shared vault with real keys, driven directly (no store, no simulation): the owner, an administrator and two
+/// members who are neither, with an outsider who was never invited.
 public struct SharingHousehold: Sendable {
     public let owner: SharingParty
     public let administrator: SharingParty
     public let writer: SharingParty
-    public let reader: SharingParty
+    public let secondWriter: SharingParty
     public let outsider: SharingParty
     /// The owner's verified contacts, in which everyone above is pinned.
     public let contacts: VerifiedContacts
@@ -172,7 +172,7 @@ public struct SharingHousehold: Sendable {
             owner: owner,
             administrator: try SharingParty(seed: seed &* 1_000 + 2),
             writer: try SharingParty(seed: seed &* 1_000 + 3),
-            reader: try SharingParty(seed: seed &* 1_000 + 4),
+            secondWriter: try SharingParty(seed: seed &* 1_000 + 4),
             outsider: try SharingParty(seed: seed &* 1_000 + 5),
             contacts: VerifiedContacts(store: InMemoryVerifiedContactStore(), account: owner.bundle),
             vaultID: vaultID,
@@ -181,7 +181,7 @@ public struct SharingHousehold: Sendable {
             generator: generator)
         try await household.add(household.administrator, as: .administrator, by: owner)
         try await household.add(household.writer, as: .readWrite, by: owner)
-        try await household.add(household.reader, as: .readOnly, by: owner)
+        try await household.add(household.secondWriter, as: .readWrite, by: owner)
         return household
     }
 
@@ -279,17 +279,7 @@ extension RotationPlanner {
 extension MembershipLedger {
     /// `WriteCut.nothing` if a rotation for `reason` on this head needs a cut, `nil` if it must not carry one.
     public func cutOfNothing(for reason: RotationReason) -> WriteCut? {
-        guard let account = reason.departingAccount, requiresWriteCut(removing: account) else { return nil }
-        return .nothing
-    }
-
-    /// Changes a role with the cut that holds nothing where one is needed: for tests that are not about writes.
-    public func proposeRoleChange(of accountID: UUID, to role: MemberRole, signedBy keyset: Keyset) throws
-        -> MembershipRecord
-    {
-        try proposeRoleChange(
-            of: accountID, to: role,
-            writeCut: requiresWriteCut(changingRoleOf: accountID, to: role) ? .nothing : nil, signedBy: keyset)
+        reason.departingAccount == nil ? nil : .nothing
     }
 
     /// Wraps a key to a member with a member-key comparison that found nothing.

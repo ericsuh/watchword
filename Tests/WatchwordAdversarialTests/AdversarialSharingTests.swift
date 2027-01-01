@@ -130,13 +130,13 @@ struct AdversarialSharingTests {
     func shadowCopy() async throws {
         let household = try await SharingHousehold.make()
         let genuine = try household.ledger.proposeRoleChange(
-            of: household.reader.accountID, to: .readWrite, signedBy: household.owner.keyset
+            of: household.secondWriter.accountID, to: .administrator, signedBy: household.owner.keyset
         ).encoded()
         var spoilt = genuine
         spoilt[spoilt.count - 1] ^= 1
         var ledger = household.ledger
         let report = ledger.ingest([spoilt, genuine, spoilt])
-        #expect(ledger.state.member(household.reader.accountID)?.role == .readWrite)
+        #expect(ledger.state.member(household.secondWriter.accountID)?.role == .administrator)
         #expect(report.rejected.map(\.index) == [0])
         #expect(report.rejected.map(\.reason) == [.invalid(.signatureInvalid)])
 
@@ -218,8 +218,8 @@ struct AdversarialSharingTests {
 
         // The chain goes on: another administrator acts, then the owner removes the former administrator.
         try household.adopt(
-            household.ledger.proposeRoleChange(
-                of: household.reader.accountID, to: .readWrite, signedBy: second.keyset
+            household.ledger.proposeAddition(
+                of: Self.trusted(household.outsider), as: .readWrite, signedBy: second.keyset
             ).encoded())
         let overwritten = household.state.hash
         try household.rotate(.removal(former.accountID), by: household.owner)
@@ -552,7 +552,7 @@ struct AdversarialSharingTests {
                 VaultKey(
                     vaultID: household.vaultID,
                     key: try EncryptionKey(keyID: plan.newKeyID, material: planted.key.material)),
-                to: victim.bundle, from: household.reader.keyset))
+                to: victim.bundle, from: household.secondWriter.keyset))
         let inPlace =
             ((0..<400).map { index -> [UInt8] in
                 var junk = forged
@@ -611,7 +611,7 @@ struct AdversarialSharingTests {
         var mine = try await SharingHousehold.make(seed: 1)
         // The attacker administers their own vault and is the read-write member of the victim's.
         let attacker = mine.writer
-        let victim = mine.reader
+        let victim = mine.secondWriter
         var generator = SeededGenerator(seed: 52)
         let theirKey = VaultKey.generate(vaultID: UUID(), using: &generator)
         var theirs = try MembershipLedger.create(vaultKey: theirKey, owner: attacker.keyset)
@@ -652,37 +652,30 @@ struct AdversarialSharingTests {
 
     // MARK: - Writes
 
-    /// A5, a former member with the old vault key, their account key and a store that still takes their writes
-    /// (a shared folder, or a store that ignores its own share list); and A4, a read-only member doing the same.
-    /// Every remaining member here has seen the removal; `writeAfterUnseenRemoval` is the device that has not.
-    @Test("writes by a former member or a read-only member reach the store and count for no remaining member")
+    /// A5, a former member with the old vault key, their account key and a store that still takes their writes (a
+    /// shared folder, or a store that ignores its own share list). Every remaining member here has seen the removal;
+    /// `writeAfterUnseenRemoval` is the device that has not.
+    @Test("writes by a former member reach the store and count for no remaining member")
     func postRevocationWrites() async throws {
         let world = SharingWorld()
-        var (vault, owner, members) = try await world.household(roles: [.readWrite, .readWrite, .readOnly])
+        var (vault, owner, members) = try await world.household(roles: [.readWrite, .readWrite])
         var remaining = members[0]
         var former = members[1]
-        var readOnly = members[2]
         try await former.sync(vault)
-        try await readOnly.sync(vault)
         let record = UUID()
         try await owner.write("genuine", to: vault, recordID: record, version: 1)
         let oldKey = try former.currentKey(vault)
 
         try await owner.remove(former.accountID, from: vault)
         try await remaining.sync(vault)
-        try await readOnly.sync(vault)
 
         // The store honours nothing: both writes land.
         try await former.write("overwritten", to: vault, recordID: record, version: 99, under: oldKey)
         try await former.write("planted", to: vault, recordID: UUID(), version: 1, under: oldKey)
-        try await readOnly.write(
-            "not allowed", to: vault, recordID: record, version: 100, under: readOnly.currentKey(vault))
 
-        for reader in [owner, remaining, readOnly] {
+        for reader in [owner, remaining] {
             let items = try await reader.items(in: vault)
             #expect(items.filter { $0.author == former.accountID }.allSatisfy { $0.outcome == .refused(.notAMember) })
-            #expect(
-                items.filter { $0.author == readOnly.accountID }.allSatisfy { $0.outcome == .refused(.readOnly) })
             #expect(try await reader.readable(in: vault) == [record: "genuine"], "\(reader.name)")
         }
 
@@ -751,46 +744,6 @@ struct AdversarialSharingTests {
                     SetAsideItem(
                         recordID: record, version: 50, origin: former.accountID, text: "planted", refusal: .notAMember),
                 ].sorted { $0.recordID.uuidString < $1.recordID.uuidString })
-    }
-
-    /// A4 and A1 together: a member made read-only, whose client is not the honest one, and a store that withholds
-    /// the demotion from another member's device. A demotion has no transport step and rotates nothing, so the
-    /// member's later writes are sealed under the current key and reach everyone.
-    @Test("a write made after a demotion counts for nobody, not even through a device that merged it before it knew")
-    func writeAfterUnseenDemotion() async throws {
-        let world = SharingWorld()
-        var (vault, owner, members) = try await world.household(roles: [.readWrite, .readWrite])
-        var device = members[0]
-        var demoted = members[1]
-        try await device.sync(vault)
-        try await demoted.sync(vault)
-        let record = UUID()
-        try await demoted.write("before", to: vault, recordID: record, version: 1)
-        try await owner.changeRole(of: demoted.accountID, to: .readOnly, in: vault)
-        let demotion = SharingObjectLocation.membership(try #require(try owner.ledger(vault).chain.last).record).name
-        await world.store.hide([demotion], from: device.accountID)
-
-        try await demoted.write("after", to: vault, recordID: record, version: 2, under: demoted.currentKey(vault))
-        try await device.maintain(vault)
-        #expect(try await device.readable(in: vault) == [record: "after"])
-
-        await world.store.reveal(to: device.accountID)
-        try await device.maintain(vault)
-        try await owner.maintain(vault)
-        for reader in [owner, device] {
-            #expect(try await reader.readable(in: vault) == [record: "before"], "\(reader.name)")
-            #expect(try await reader.items(in: vault).map(\.outcome) == [.read("before"), .refused(.readOnly)])
-        }
-        #expect(
-            try await device.setAside(in: vault) == [
-                SetAsideItem(recordID: record, version: 2, origin: demoted.accountID, text: "after", refusal: .readOnly)
-            ])
-
-        // Made read-write again, the owner's choice: everything they signed counts, as it does for any member.
-        try await owner.changeRole(of: demoted.accountID, to: .readWrite, in: vault)
-        try await device.sync(vault)
-        #expect(try await device.readable(in: vault) == [record: "after"])
-        #expect(try await device.setAside(in: vault).isEmpty)
     }
 
     /// A5 and A1 as above, and an honest device that passes the write on before it knows: it is still sealing
@@ -910,21 +863,17 @@ struct AdversarialSharingTests {
         #expect(try await owner.setAside(in: vault).map(\.text) == ["kept back", "shown"], "held aside, not lost")
     }
 
-    /// A4, an administrator, or anyone holding an administrator's key: signs records that carry a write cut where
-    /// neither a permission to write nor an administrator's role ends, so that one record would have two encodings or
-    /// a later reader would take the cut for something it is not. And A1, altering the cut of a genuine record or
-    /// swapping in a longer one.
-    @Test("a write cut is accepted only on the record that ends a permission or a role, exactly as it was signed")
+    /// A4, an administrator, or anyone holding an administrator's key: signs records that carry a write cut where no
+    /// membership ends, so that one record would have two encodings or a later reader would take the cut for something
+    /// it is not. And A1, altering the cut of a genuine record or swapping in a longer one.
+    @Test("a write cut is accepted only on the record that ends a membership, exactly as it was signed")
     func misplacedWriteCut() async throws {
         let household = try await SharingHousehold.make()
         let owner = household.owner
         var keys = household
         let misplaced: [(MembershipRecord.Operation, PublicKeyBundle?, UUID?)] = [
             (.addMember(household.outsider.accountID, role: .readWrite), household.outsider.bundle, nil),
-            (.changeRole(household.reader.accountID, to: .readWrite), nil, nil),
-            (.changeRole(household.writer.accountID, to: .administrator), nil, nil),
             (.rotateKey, nil, keys.newKeyID()),
-            (.removeMember(household.reader.accountID), nil, keys.newKeyID()),
             (.deleteVault, nil, nil),
         ]
         for (operation, adding, newKeyID) in misplaced {
@@ -946,14 +895,17 @@ struct AdversarialSharingTests {
             _ = try Self.freshDevice(household, [genesis.signed(by: owner.keyset)])
         }
 
-        // Where a permission or an administrator's role does end, the cut is the signer's, to the byte.
-        for operation in [
-            MembershipRecord.Operation.removeMember(household.writer.accountID),
-            .changeRole(household.writer.accountID, to: .readOnly),
-            .changeRole(household.administrator.accountID, to: .readWrite),
-        ] {
-            let newKeyID = operation == .removeMember(household.writer.accountID) ? keys.newKeyID() : nil
-            var forged = household.forgery(operation, signer: owner, newKeyID: newKeyID)
+        // On an older chain's change of role it is read past: it ends nobody's permission to write.
+        var change = household.forgery(.changeRole(household.administrator.accountID, to: .readWrite), signer: owner)
+        change.writeCut = [1]
+        var older = household
+        try older.adopt(change.signed(by: owner.keyset))
+        #expect(older.ledger.writeStanding(of: household.administrator.accountID) == .mayWrite)
+
+        // Where a membership does end, the cut is the signer's, to the byte.
+        for member in [household.writer, household.administrator] {
+            var forged = household.forgery(
+                .removeMember(member.accountID), signer: owner, newKeyID: keys.newKeyID())
             forged.writeCut = [1, 2, 3]
             let genuine = try forged.signed(by: owner.keyset)
             var altered = forged
@@ -968,55 +920,34 @@ struct AdversarialSharingTests {
             }
             try device.adopt(genuine)
             #expect(device.ledger.chain.last?.record.writeCut.bytes == [1, 2, 3])
-            if operation == .changeRole(household.administrator.accountID, to: .readWrite) {
-                #expect(device.ledger.administratorStanding(of: household.administrator.accountID) != .holdsRole)
-            } else {
-                #expect(device.ledger.writeStanding(of: household.writer.accountID).refusal != nil)
-            }
+            #expect(device.ledger.writeStanding(of: member.accountID).refusal == .notAMember)
         }
     }
 
-    /// A5 as to the role: an administrator the owner demoted to read-write, who may still write items and holds
-    /// their account key. Only the owner and administrators name the vault (§8.7), so which of their descriptions
-    /// count must be the cut in the owner's record on every device. They try what would move it: a branch of their
-    /// own from before the demotion, longer than the chain, on which they still hold the role; the store (A1) alters
-    /// the cut of the genuine record; and an administrator who is not the owner (A4) tries to end the role with a cut
-    /// of nothing, to erase the names they chose.
-    @Test("a former administrator's descriptions count as the owner's record cut them, on any device, in any order")
-    func administratorStandingFollowsTheOwnersRecord() async throws {
+    /// A5 as to the role: an administrator the owner made an ordinary member, who still holds their account key and
+    /// may write. They try to take the role back with a branch of their own from before that record, longer than the
+    /// chain, on which they still hold it; and an administrator who is not the owner (A4) tries to end the role.
+    @Test("an administrator the owner made a member has no way back to the role, on any device, in any order")
+    func endedRoleStaysEnded() async throws {
         var household = try await SharingHousehold.make()
         let former = household.administrator
         let second = try SharingParty(seed: 47)
         try await household.add(second, as: .administrator, by: household.owner)
         let forkPoint = household.ledger
-        let listed = try #require(household.state.member(former.accountID))
 
-        // Only the owner ends an administrator's role, with or without a cut.
         #expect(throws: MembershipError.ownerOnly) {
-            _ = try household.ledger.proposeRoleChange(
-                of: former.accountID, to: .readWrite, writeCut: .nothing, signedBy: second.keyset)
+            _ = try household.ledger.proposeRoleChange(of: former.accountID, to: .readWrite, signedBy: second.keyset)
         }
-        var bySecond = household.forgery(.changeRole(former.accountID, to: .readWrite), signer: second)
-        bySecond.writeCut = []
         var refusing = household
+        let bySecond = household.forgery(.changeRole(former.accountID, to: .readWrite), signer: second)
         #expect(throws: MembershipError.ownerOnly) { try refusing.adopt(bySecond.signed(by: second.keyset)) }
 
-        // The owner's demotion, with the cut; the same record with another cut does not verify.
-        var demotion = household.forgery(.changeRole(former.accountID, to: .readWrite), signer: household.owner)
-        demotion.writeCut = [4, 2]
-        let genuine = try demotion.signed(by: household.owner.keyset)
-        var altered = demotion
-        altered.writeCut = [4, 2, 1]
-        #expect(throws: MembershipError.signatureInvalid) {
-            try refusing.adopt(altered.withSignature(Array(genuine.suffix(64))))
-        }
-        try household.adopt(genuine)
-        let cut = try WriteCut([4, 2])
-        let standing = AdministratorStanding.ended(cut: cut, author: listed)
-        #expect(household.ledger.administratorStanding(of: former.accountID) == standing)
-        #expect(household.ledger.writeStanding(of: former.accountID) == .mayWrite)
+        try household.adopt(
+            household.ledger.proposeRoleChange(of: former.accountID, to: .readWrite, signedBy: household.owner.keyset)
+                .encoded())
+        #expect(household.ledger.writeStanding(of: former.accountID) == .mayWrite, "a member still")
 
-        // Their branch from before the demotion, three records long: it lacks the owner's record and loses.
+        // Their branch from before, three records long: it lacks the owner's record and loses.
         var branch = forkPoint
         var attack: [[UInt8]] = []
         for _ in 0..<3 {
@@ -1024,20 +955,18 @@ struct AdversarialSharingTests {
             branch.ingest([rotation.record.contents])
             attack.append(rotation.record.contents)
         }
-        #expect(branch.administratorStanding(of: former.accountID) == .holdsRole, "on their own branch alone")
-        var informed = household.ledger
-        informed.ingest(attack)
-        #expect(informed.administratorStanding(of: former.accountID) == standing)
+        #expect(branch.state.member(former.accountID)?.role == .administrator, "on their own branch alone")
         let chain = household.ledger.chain.map(\.encoded)
+        var devices = [household.ledger, branch]
+        devices[0].ingest(attack)
+        devices[1].ingest(chain)
         for records in [attack + chain, chain + attack, Array((attack + chain).reversed())] {
-            let device = try Self.freshDevice(household, records)
-            #expect(device.administratorStanding(of: former.accountID) == standing)
-            #expect(device.writeStanding(of: former.accountID) == .mayWrite)
+            devices.append(try Self.freshDevice(household, records))
         }
-        // A device shown only their branch follows it until the owner's record arrives, and then agrees.
-        var misled = branch
-        misled.ingest(chain)
-        #expect(misled.administratorStanding(of: former.accountID) == standing)
+        for device in devices {
+            #expect(device.state == household.state)
+            #expect(device.state.member(former.accountID)?.role == .readWrite)
+        }
     }
 
     /// A1 with two honest administrators, as in `withheldSiblingReleasedLate`: a fork displaces the record that
@@ -1070,26 +999,6 @@ struct AdversarialSharingTests {
         #expect(device.writeStanding(of: target) == .ended(cut: cut, author: listed, refusal: .removalPending))
         #expect(device.owedRemovals.first?.standing == device.writeStanding(of: target))
         #expect(try Self.restored(device, household).writeStanding(of: target) == device.writeStanding(of: target))
-
-        // The branch made them read-only first, with the cut there, and then removed them with none.
-        let demotion = try fork.proposeRoleChange(of: target, to: .readOnly, writeCut: cut, signedBy: second.keyset)
-        var branch = fork
-        branch.ingest([demotion.encoded()])
-        let later = try RotationPlanner.plan(
-            .removal(target), ledger: branch, memberKeys: .findingNothing(in: branch), writeCut: nil,
-            signedBy: second.keyset, using: &generator)
-        branch.ingest([later.record.contents])
-        #expect(branch.writeStanding(of: target) == .ended(cut: cut, author: listed, refusal: .notAMember))
-        let first = try Self.groundRotation(below: demotion.hash, on: fork, by: household.administrator, seed: 48)
-        var other = fork
-        other.ingest([first.record.contents])
-        let next = try RotationPlanner.plan(.routine, ledger: other, signedBy: household.administrator.keyset)
-        device = branch
-        let report = device.ingest([first.record.contents, next.record.contents])
-        #expect(report.superseded == [demotion, later.proposal])
-        #expect(device.state.member(target)?.role == .readWrite)
-        #expect(device.owedRemovals.map(\.record) == [later.proposal])
-        #expect(device.writeStanding(of: target) == .ended(cut: cut, author: listed, refusal: .removalPending))
     }
 
     /// A5, a former administrator with their key and store write access: takes a member's genuine, pending leave
@@ -1200,7 +1109,7 @@ struct AdversarialSharingTests {
     @Test("a saved ledger that was truncated, altered or planted is refused on restore")
     func tamperedSavedLedger() async throws {
         var household = try await SharingHousehold.make()
-        let device = household.reader
+        let device = household.secondWriter
         let owner = Self.trusted(household.owner)
         func restore(_ blob: [UInt8]) throws -> MembershipLedger {
             try MembershipLedger.restore(blob, vaultID: household.vaultID, owner: owner, account: device.bundle)
@@ -1246,20 +1155,21 @@ struct AdversarialSharingTests {
     @Test("a store that shows different members different branches cannot keep them apart once both are seen")
     func partitionedFork() async throws {
         let world = SharingWorld()
-        var (vault, owner, members) = try await world.household(roles: [.administrator, .readWrite, .readOnly])
+        var (vault, owner, members) = try await world.household(roles: [.administrator, .readWrite, .readWrite])
+        let newcomer = try await world.member("newcomer", seed: 902)
         var admin = members[0]
         var bystander = members[1]
         try await admin.sync(vault)
         try await bystander.sync(vault)
 
         let ownersRecord = try owner.ledger(vault).proposeRoleChange(
-            of: members[2].accountID, to: .readWrite, signedBy: owner.keyset)
-        let adminsRecord = try admin.ledger(vault).proposeRoleChange(
-            of: members[1].accountID, to: .readOnly, signedBy: admin.keyset)
-        for record in [ownersRecord, adminsRecord] {
-            try await world.store.create(SharingObject(record).name, contents: record.encoded(), by: owner.accountID)
-        }
+            of: members[2].accountID, to: .administrator, signedBy: owner.keyset)
+        try await world.store.create(
+            SharingObject(ownersRecord).name, contents: ownersRecord.encoded(), by: owner.accountID)
         await world.store.hide([SharingObject(ownersRecord).name], from: admin.accountID)
+        _ = try await admin.invite(
+            newcomer.accountID, to: vault, as: .readWrite, safetyNumber: newcomer.safetyNumber)
+        let adminsRecord = try #require(try admin.ledger(vault).chain.last).record
         await world.store.hide([SharingObject(ownersRecord).name], from: bystander.accountID)
         await world.store.hide([SharingObject(adminsRecord).name], from: owner.accountID)
 
@@ -1286,8 +1196,8 @@ struct AdversarialSharingTests {
             #expect(try member.ledger(vault).state == state, "\(member.name)")
         }
         #expect(state.epoch == 5)
-        #expect(state.member(members[2].accountID)?.role == .readWrite)
-        #expect(state.member(members[1].accountID)?.role == .readOnly)
+        #expect(state.member(members[2].accountID)?.role == .administrator)
+        #expect(state.member(newcomer.accountID)?.role == .readWrite)
     }
 
     // MARK: - Role escalation
@@ -1309,10 +1219,10 @@ struct AdversarialSharingTests {
             selfPromotionOnTheSide.entries[index].role = MemberRole.owner.rawValue
         }
         var demotesOwnerOnTheSide = household.forgery(
-            .addMember(accomplice.accountID, role: .readOnly), signer: admin, adding: accomplice.bundle)
+            .addMember(accomplice.accountID, role: .readWrite), signer: admin, adding: accomplice.bundle)
         for index in demotesOwnerOnTheSide.entries.indices
         where demotesOwnerOnTheSide.entries[index].accountID == household.owner.accountID {
-            demotesOwnerOnTheSide.entries[index].role = MemberRole.readOnly.rawValue
+            demotesOwnerOnTheSide.entries[index].role = MemberRole.readWrite.rawValue
         }
 
         let attempts: [(ForgedRecord, SharingParty, MembershipError)] = [
@@ -1327,8 +1237,8 @@ struct AdversarialSharingTests {
             ),
             (
                 household.forgery(
-                    .changeRole(household.reader.accountID, to: .readWrite), signer: household.reader),
-                household.reader, .signerNotAdministrator(household.reader.accountID)
+                    .changeRole(household.secondWriter.accountID, to: .administrator), signer: household.secondWriter),
+                household.secondWriter, .signerNotAdministrator(household.secondWriter.accountID)
             ),
             (
                 household.forgery(.changeRole(member.accountID, to: .administrator), signer: admin), admin,
@@ -1339,9 +1249,15 @@ struct AdversarialSharingTests {
                     .addMember(accomplice.accountID, role: .administrator), signer: admin,
                     adding: accomplice.bundle), admin, .ownerOnly
             ),
+            (
+                household.forgery(
+                    .removeMember(household.secondWriter.accountID), signer: member, newKeyID: UUID()), member,
+                .signerNotAdministrator(member.accountID)
+            ),
+            (household.forgery(.changeRole(admin.accountID, to: .readWrite), signer: admin), admin, .ownerOnly),
             (household.forgery(.changeRole(admin.accountID, to: .owner), signer: admin), admin, .ownerIsFixed),
             (
-                household.forgery(.changeRole(household.owner.accountID, to: .readOnly), signer: admin), admin,
+                household.forgery(.changeRole(household.owner.accountID, to: .readWrite), signer: admin), admin,
                 .ownerIsFixed
             ),
             (
@@ -1416,19 +1332,19 @@ struct AdversarialSharingTests {
                 == [.invalid(.leaveRequestInvalid)])
 
         // Another vault with the same owner, in which the same member was added at the same epoch.
-        let elsewhere = try LeaveRequest.make(leaving: household.state, as: household.reader.keyset)
+        let elsewhere = try LeaveRequest.make(leaving: household.state, as: household.secondWriter.keyset)
         var generator = SeededGenerator(seed: 55)
         let thirdKey = VaultKey.generate(vaultID: UUID(), using: &generator)
         var third = try MembershipLedger.create(vaultKey: thirdKey, owner: household.owner.keyset)
         for (party, role) in [
             (household.administrator, MemberRole.administrator), (household.writer, .readWrite),
-            (household.reader, .readOnly),
+            (household.secondWriter, .readWrite),
         ] {
             let record = try third.proposeAddition(
                 of: Self.trusted(party), as: role, signedBy: household.owner.keyset)
             third.ingest([record.encoded()])
         }
-        #expect(third.state.member(household.reader.accountID)?.since == elsewhere.memberSince)
+        #expect(third.state.member(household.secondWriter.accountID)?.since == elsewhere.memberSince)
         #expect(third.pendingLeaveRequests(among: [elsewhere]).isEmpty)
         #expect(throws: SharingError.leaveRequestInvalid) {
             _ = try RotationPlanner.plan(.departure(elsewhere), ledger: third, signedBy: household.owner.keyset)
@@ -1442,10 +1358,10 @@ struct AdversarialSharingTests {
 
         // A request signed by someone other than the member it names.
         let impersonated = LeaveRequest(
-            vaultID: household.vaultID, accountID: household.reader.accountID, memberSince: 3,
+            vaultID: household.vaultID, accountID: household.secondWriter.accountID, memberSince: 3,
             signature: try household.administrator.keyset.sign(
                 LeaveRequest.signedContent(
-                    vaultID: household.vaultID, accountID: household.reader.accountID, memberSince: 3),
+                    vaultID: household.vaultID, accountID: household.secondWriter.accountID, memberSince: 3),
                 domain: .membership))
         #expect(household.ledger.pendingLeaveRequests(among: [impersonated]).isEmpty)
     }
@@ -1596,8 +1512,8 @@ struct AdversarialSharingTests {
         try await household.add(second, as: .administrator, by: household.owner)
         let forkPoint = household.ledger
         try household.adopt(
-            household.ledger.proposeRoleChange(
-                of: household.reader.accountID, to: .readWrite, signedBy: second.keyset
+            household.ledger.proposeAddition(
+                of: Self.trusted(household.outsider), as: .readWrite, signedBy: second.keyset
             ).encoded())
         let overwritten = household.state.hash
         try household.rotate(.removal(former.accountID), by: household.owner)
@@ -1634,13 +1550,13 @@ struct AdversarialSharingTests {
         }
     }
 
-    /// A4, a read-only member about to be removed, with nothing but permission to create objects: fills the
+    /// A4, a member about to be removed, with nothing but permission to create objects: fills the
     /// membership directory with thousands of objects, some of them shaped like the next record under the owner's
     /// name, so that no device gets through a listing and their removal is never adopted (review finding S17).
     @Test("thousands of junk objects in the membership directory stop nobody from adopting the next record")
     func membershipFlood() async throws {
         let world = SharingWorld()
-        var (vault, owner, members) = try await world.household(roles: [.readWrite, .readOnly])
+        var (vault, owner, members) = try await world.household(roles: [.readWrite, .readWrite])
         var bystander = members[0]
         let flooder = members[1]
         try await bystander.sync(vault)
@@ -1695,8 +1611,10 @@ struct AdversarialSharingTests {
         let removal = try household.rotate(.removal(target), by: second)
         let afterRemoval = household.ledger
         try household.adopt(
-            household.ledger.proposeRoleChange(of: household.reader.accountID, to: .readWrite, signedBy: second.keyset)
-                .encoded())
+            household.ledger.proposeAddition(
+                of: Self.trusted(household.outsider), as: .readWrite, signedBy: second.keyset
+            )
+            .encoded())
         let stale = try Self.groundRotation(below: removal.recordHash, on: fork, by: household.administrator, seed: 45)
         #expect(stale.recordHash < removal.recordHash)
 
@@ -1752,7 +1670,7 @@ struct AdversarialSharingTests {
 
         var branch = fork
         var attack: [[UInt8]] = []
-        for victim in [household.writer, household.reader] {
+        for victim in [household.writer, household.secondWriter] {
             let plan = try RotationPlanner.plan(.removal(victim.accountID), ledger: branch, signedBy: former.keyset)
             branch.ingest([plan.record.contents])
             attack.append(plan.record.contents)
@@ -1806,20 +1724,20 @@ struct AdversarialSharingTests {
         let guest = household.outsider
         let oldKey = household.state.vaultKeyID
         try household.adopt(
-            household.ledger.proposeRoleChange(
-                of: household.reader.accountID, to: .readWrite, signedBy: household.administrator.keyset
+            household.ledger.proposeAddition(
+                of: Self.trusted(try SharingParty(seed: 58)), as: .readWrite, signedBy: household.administrator.keyset
             ).encoded())
         let removal = try household.rotate(.removal(target), by: household.owner)
 
         // One record signed on the old head: the owner has signed once on each path, and the longer path stays.
         let invitation = try tablet.proposeAddition(
-            of: Self.trusted(guest), as: .readOnly, signedBy: household.owner.keyset)
+            of: Self.trusted(guest), as: .readWrite, signedBy: household.owner.keyset)
         var phone = household.ledger
         var report = phone.ingest([invitation.encoded()])
         #expect(report.superseded.isEmpty && phone.state == household.state)
         #expect(phone.state.member(target) == nil && phone.state.vaultKeyID == removal.newKeyID)
         #expect(phone.status(of: invitation) == .superseded, "the tablet invites the guest again on the new head")
-        let again = try phone.proposeAddition(of: Self.trusted(guest), as: .readOnly, signedBy: household.owner.keyset)
+        let again = try phone.proposeAddition(of: Self.trusted(guest), as: .readWrite, signedBy: household.owner.keyset)
         phone.ingest([again.encoded()])
         #expect(phone.state.member(guest.accountID) != nil && phone.state.member(target) == nil)
 
@@ -1827,7 +1745,7 @@ struct AdversarialSharingTests {
         var onTablet = tablet
         onTablet.ingest([invitation.encoded()])
         let second = try onTablet.proposeRoleChange(
-            of: household.reader.accountID, to: .readWrite, signedBy: household.owner.keyset)
+            of: household.secondWriter.accountID, to: .administrator, signedBy: household.owner.keyset)
         var device = household.ledger
         report = device.ingest([second.encoded(), invitation.encoded()])
         #expect(report.superseded.map(\.epoch) == [4, 5])
@@ -1852,14 +1770,14 @@ struct AdversarialSharingTests {
         #expect(device.recordsToReseal(in: [fresh]) == [fresh])
     }
 
-    /// A4, a read-write member who expects to be made read-only (or an administrator who expects to be demoted, or
-    /// anyone who expects the vault to be deleted): every signed byte of that record is predictable, so they create
-    /// the object it would be published as first, with a signature nobody made. If a record's name did not cover
-    /// its signature, a write-once store would then never take the genuine record (review finding S20).
+    /// A4, an administrator who expects the owner to end their role (or anyone who expects the vault to be deleted):
+    /// every signed byte of that record is predictable, so they create the object it would be published as first, with
+    /// a signature nobody made. If a record's name did not cover its signature, a write-once store would then never
+    /// take the genuine record (review finding S20).
     @Test("a predictable record cannot be blocked by creating its object first with a signature that does not verify")
     func squattedRecordName() async throws {
         let world = SharingWorld()
-        var (vault, owner, members) = try await world.household(roles: [.readWrite, .readWrite])
+        var (vault, owner, members) = try await world.household(roles: [.administrator, .readWrite])
         var mallory = members[0]
         var bystander = members[1]
         try await bystander.sync(vault)
@@ -1867,7 +1785,7 @@ struct AdversarialSharingTests {
 
         // What the owner's record must say, with 64 bytes in place of the signature Mallory cannot make.
         var squats: [[UInt8]] = []
-        for operation in [MembershipRecord.Operation.changeRole(mallory.accountID, to: .readOnly), .deleteVault] {
+        for operation in [MembershipRecord.Operation.changeRole(mallory.accountID, to: .readWrite), .deleteVault] {
             let predicted = ForgedRecord(after: state, signer: owner.accountID, operation: operation)
                 .withSignature([UInt8](repeating: 0, count: 64))
             try await world.store.create(
@@ -1876,7 +1794,7 @@ struct AdversarialSharingTests {
             squats.append(predicted)
         }
         let genuine = try owner.ledger(vault).proposeRoleChange(
-            of: mallory.accountID, to: .readOnly, signedBy: owner.keyset)
+            of: mallory.accountID, to: .readWrite, signedBy: owner.keyset)
         let squatted = try MembershipRecord.parse(squats[0])
         #expect(squatted.hash == genuine.hash, "the same record, as far as its hash can tell")
         #expect(SharingObject(squatted).name != SharingObject(genuine).name, "and a different object")
@@ -1884,7 +1802,7 @@ struct AdversarialSharingTests {
         #expect(try MembershipRecord.parse(squats[1]).hash == deletion.hash)
         #expect(SharingObject(try MembershipRecord.parse(squats[1])).name != SharingObject(deletion).name)
 
-        try await owner.changeRole(of: mallory.accountID, to: .readOnly, in: vault)
+        try await owner.changeRole(of: mallory.accountID, to: .readWrite, in: vault)
         let report = try await bystander.sync(vault)
         try await mallory.sync(vault)
         #expect(report.adopted.map(\.hash) == [genuine.hash])
@@ -1893,7 +1811,7 @@ struct AdversarialSharingTests {
         #expect(Set(report.rejected.map(\.reason)) == [.invalid(.signatureInvalid)])
         #expect((1...2).contains(report.rejected.count))
         for member in [owner, bystander, mallory] {
-            #expect(try member.ledger(vault).state.member(mallory.accountID)?.role == .readOnly, "\(member.name)")
+            #expect(try member.ledger(vault).state.member(mallory.accountID)?.role == .readWrite, "\(member.name)")
         }
     }
 
@@ -1904,7 +1822,7 @@ struct AdversarialSharingTests {
     @Test("a member whose keys were swapped in the chain is reported against the pin, and no key is wrapped to them")
     func chainKeyAgainstPin() async throws {
         var household = try await SharingHousehold.make()
-        let victim = household.reader
+        let victim = household.secondWriter
         let impostor = try SharingParty(accountID: victim.accountID, seed: 62)
         let before = try await household.ledger.checkMemberKeys(against: household.contacts)
         #expect(before.substituted.isEmpty && before.unverified.isEmpty, "the owner verified everyone")
@@ -1913,7 +1831,7 @@ struct AdversarialSharingTests {
         try household.adopt(
             household.ledger.proposeAddition(
                 of: VerifiedContact(bundle: impostor.bundle, method: .safetyNumber, verifiedAt: nil),
-                as: .readOnly, signedBy: household.administrator.keyset
+                as: .readWrite, signedBy: household.administrator.keyset
             ).encoded())
         let ledger = household.ledger
         #expect(ledger.state.member(victim.accountID)?.bundle.hasSameKeys(as: impostor.bundle) == true)
@@ -2037,14 +1955,15 @@ struct AdversarialSharingTests {
         let me = household.owner
         var generator = SeededGenerator(seed: 64)
         let plan = try RotationPlanner.plan(
-            .removal(household.reader.accountID), ledger: household.ledger, signedBy: me.keyset, using: &generator)
+            .removal(household.secondWriter.accountID), ledger: household.ledger, signedBy: me.keyset, using: &generator
+        )
         let bytes = plan.encoded()
         #expect(
             try RotationPlan.parse(bytes, account: me.bundle).steps(in: household.ledger).first
-                == .revokeTransportAccess(household.reader.accountID))
+                == .revokeTransportAccess(household.secondWriter.accountID))
 
         // The account that leaves is nowhere but in the signed record; every occurrence of it, replaced.
-        let reader = ForgedRecord.bytes(household.reader.accountID)
+        let reader = ForgedRecord.bytes(household.secondWriter.accountID)
         let other = ForgedRecord.bytes(household.administrator.accountID)
         var offset = 0
         var found = 0
@@ -2218,29 +2137,31 @@ struct AdversarialSharingTests {
     @Test("a change that loses a fork is proposed again by its author's device, not silently dropped")
     func lostProposalIsProposedAgain() async throws {
         let world = SharingWorld()
-        var (vault, owner, members) = try await world.household(roles: [.administrator, .readWrite, .readOnly])
+        var (vault, owner, members) = try await world.household(roles: [.administrator, .readWrite])
+        let newcomer = try await world.member("newcomer", seed: 903)
         var admin = members[0]
         let writer = members[1].accountID
-        let reader = members[2].accountID
         try await admin.sync(vault)
 
         // The owner's record is on the store; the administrator's device is not shown it.
-        let owners = try owner.ledger(vault).proposeRoleChange(of: reader, to: .readWrite, signedBy: owner.keyset)
+        let owners = try owner.ledger(vault).proposeRoleChange(of: writer, to: .administrator, signedBy: owner.keyset)
         try await world.store.create(SharingObject(owners).name, contents: owners.encoded(), by: owner.accountID)
         await world.store.hide([SharingObject(owners).name], from: admin.accountID)
-        try await admin.changeRole(of: writer, to: .readOnly, in: vault)
-        #expect(try admin.ledger(vault).state.member(writer)?.role == .readOnly)
+        _ = try await admin.invite(
+            newcomer.accountID, to: vault, as: .readWrite, safetyNumber: newcomer.safetyNumber)
+        #expect(try admin.ledger(vault).state.member(newcomer.accountID)?.role == .readWrite)
         #expect(admin.proposals[vault]?.isEmpty == true, "adopted, as far as this device could see")
 
         // Shown both, it reorganises onto the owner's record, and its own change goes out again on the new head.
         await world.store.reveal(to: admin.accountID)
         let report = try await admin.sync(vault)
-        #expect(report.superseded.map(\.operation) == [.changeRole(writer, to: .readOnly)])
+        #expect(report.superseded.map(\.operation) == [.addMember(newcomer.accountID, role: .readWrite)])
         try await owner.sync(vault)
         for member in [owner, admin] {
             let state = try member.ledger(vault).state
-            #expect(state.epoch == 5, "\(member.name)")
-            #expect(state.member(reader)?.role == .readWrite && state.member(writer)?.role == .readOnly)
+            #expect(state.epoch == 4, "\(member.name)")
+            #expect(state.member(writer)?.role == .administrator)
+            #expect(state.member(newcomer.accountID)?.role == .readWrite)
         }
         #expect(try owner.ledger(vault).state == admin.ledger(vault).state)
     }

@@ -64,7 +64,7 @@ extension AdversarialSyncTests {
         #expect(await f.writer.state()?.published[RecordKey(recordID: item.id, kind: .item)] == nil)
     }
 
-    /// Threat: A1, or anyone who can create a file under the vault's prefix without holding a key (a read-only or
+    /// Threat: A1, or anyone who can create a file under the vault's prefix without holding a key (a current or
     /// former member of a shared folder): one object, any bytes, named as a segment of the *victim's own* stream at
     /// 2^48, the highest number a reader lists. The victim took its next sequence number from the listing's names, so
     /// its next segment went to 2^48 + 1, which every reader ignores; its rows were marked as sent; and the number was

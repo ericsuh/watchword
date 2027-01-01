@@ -95,7 +95,7 @@ Steps (a debug build with a second device of an account that is a member of a sh
 `sharing.sqlite` was removed while the app was closed):
 1. Open Settings, Vaults.
 2. **Expected**: the vault is listed as "Shared · not set up here" (or "Shared · check its owner" when only the
-   owner's pin is missing), read-only, with no rename; its items can be read.
+   owner's pin is missing), closed to changes, with no rename; its items can be read.
 3. Open the vault. **Expected**: the banner says why, and offers "Set Up on This Device" (not for "check its owner");
    no "Share This Vault…".
 4. Choose "Set Up on This Device". **Expected**: the vault is shared again with its members listed, and every item it

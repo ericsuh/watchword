@@ -306,11 +306,10 @@ public enum RotationPlanner {
     ///     ledger's current head (`MembershipLedger.checkMemberKeys`). The new key is wrapped to the keys the chain
     ///     lists, so a member whose listed keys are not the ones this account's person verified must not be among
     ///     the recipients: planning then throws `keySubstituted`, unless that member is the one being removed.
-    ///   - writeCut: which of the departing member's writes count from now on, when they can write
-    ///     (`MembershipLedger.requiresWriteCut(removing:)`): what this device has merged of theirs. Take the member
-    ///     off the transport's share, sync and merge, then take the cut, then plan: the cut is signed into the
-    ///     record here, and what the member wrote that is not inside it counts for nobody afterwards (§8.7). `nil`
-    ///     for a routine rotation and for a member who is read-only.
+    ///   - writeCut: which of the departing member's writes count from now on: what this device has merged of
+    ///     theirs. Take the member off the transport's share, sync and merge, then take the cut, then plan: the cut
+    ///     is signed into the record here, and what the member wrote that is not inside it counts for nobody
+    ///     afterwards (§8.7). `nil` for a routine rotation.
     /// - Throws: `SharingError.nothingToDo` if the member is already gone (a concurrent administrator got there
     ///   first); `SharingError.notPermitted` or a `MembershipError` if this account may not do it;
     ///   `SharingError.memberKeysNotChecked` if `memberKeys` is for another vault or another head;

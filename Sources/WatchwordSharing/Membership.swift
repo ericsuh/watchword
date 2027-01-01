@@ -3,26 +3,32 @@ import WatchwordCrypto
 
 /// What a member of a shared vault may do (docs/02-architecture.md §8.1, PRD F4.1).
 ///
-/// Raw values are part of the record format; never renumber them.
+/// A role decides who may change the membership, and nothing else: every member writes, the vault's name included
+/// (ADR 0011, decision 4; §8.7).
+///
+/// Raw values are part of the record format; never renumber them. 3 was a read-only member and is retired: a record
+/// that holds it still parses, and is read as `readWrite` (`init(recordByte:)`). Nothing writes it, and no new role
+/// may take it.
 public enum MemberRole: UInt8, Sendable, Hashable, CaseIterable {
     /// The account that created the vault. Exactly one, fixed for the life of the vault: never removed, never given
     /// another role. Does everything an administrator does, and alone grants or revokes the administrator role,
     /// removes an administrator and deletes the vault.
     case owner = 0
-    /// May invite and remove members who are not administrators, change them between read-write and read-only, and
-    /// rotate the vault key.
+    /// May invite and remove members who are not administrators, and rotate the vault key.
     case administrator = 1
+    /// A member who is neither: writes the vault, and changes nobody's membership.
     case readWrite = 2
-    /// Holds the vault key like every member, so this is a rule the clients keep, not a cryptographic one (PRD F4.5).
-    case readOnly = 3
+
+    static let retiredReadOnly: UInt8 = 3
+
+    /// The role a record's byte stands for, the retired read-only role (3) among them; `nil` for any other value.
+    init?(recordByte: UInt8) {
+        self.init(rawValue: recordByte == MemberRole.retiredReadOnly ? MemberRole.readWrite.rawValue : recordByte)
+    }
 
     /// Whether the role may sign membership records.
     public var isAdministrator: Bool {
         self == .owner || self == .administrator
-    }
-
-    public var mayWrite: Bool {
-        self != .readOnly
     }
 }
 
@@ -71,7 +77,8 @@ public struct Member: Sendable, Hashable {
     }
 }
 
-/// Whether an account may write to a vault (docs/02-architecture.md §8.7, PRD F4.5).
+/// Whether an account may write to a vault, its name included: whether it is a member (docs/02-architecture.md §8.7,
+/// PRD F4.5).
 public enum WritePermission: Sendable, Hashable {
     case allowed
     case refused(WriteRefusal)
@@ -84,7 +91,6 @@ public enum WritePermission: Sendable, Hashable {
 public enum WriteRefusal: Sendable, Hashable {
     /// Never a member, or removed.
     case notAMember
-    case readOnly
     case vaultDeleted
     /// The ledger holds no state for the epoch asked about.
     case unknownEpoch
@@ -98,10 +104,7 @@ public enum WriteRefusal: Sendable, Hashable {
 }
 
 /// Which of an account's writes count once it may no longer write: the commitment an administrator's device puts in
-/// the record that removes a member who could write, carries out their departure, or makes them read-only
-/// (docs/02-architecture.md §8.7). The record that ends an administrator's role carries one too, a demotion to
-/// read-write included: it is then the bound on what only an administrator may write, the vault's description
-/// (`AdministratorStanding`), and says nothing about the items of a member who may still write.
+/// the record that removes a member or carries out their departure (docs/02-architecture.md §8.7).
 ///
 /// The bytes are the integrator's: this module signs them, bounds them, and gives every device the same ones. What
 /// they must do is let any device decide, from the cut and a write alone, whether that write is inside it, with the
@@ -153,21 +156,6 @@ public enum WriteStanding: Sendable, Hashable {
     }
 }
 
-/// Which of an account's descriptions of the vault count: what only the owner and administrators may write, its name
-/// (docs/02-architecture.md §8.7; owner decision of 2026-11-17). Asked, like `WriteStanding`, before merging a
-/// description another account wrote and again about the one held whenever the ledger's head changes; and, like it, a
-/// rule the clients keep, not cryptography: every member holds the vault key.
-public enum AdministratorStanding: Sendable, Hashable {
-    /// The owner, or an administrator now. Every description the account signed counts.
-    case holdsRole
-    /// An administrator once, not now: demoted (to read-write as to read-only), removed or gone. Exactly the
-    /// descriptions inside `cut` count, on every device, whenever it meets them. `author` is the member as the chain
-    /// listed them when the role ended.
-    case ended(cut: WriteCut, author: Member)
-    /// Never an administrator here, or the vault was deleted: no description of the account's counts.
-    case neverHeld
-}
-
 /// A vault's membership after one verified record: who the members are, in which roles, and which vault key is
 /// current (docs/02-architecture.md §8.1). Only `MembershipLedger` produces one, so a value of this type has been
 /// verified back to the owner's pinned key.
@@ -193,17 +181,16 @@ public struct MembershipState: Sendable, Hashable {
         members.first { $0.role == .owner }!
     }
 
-    /// Whether `accountID` may write to the vault in this state: the one answer the client enforces on its own
-    /// writes and on what it accepts from others (PRD F4.5).
+    /// Whether `accountID` may write to the vault in this state, its description (the vault's name) included: whether
+    /// it is a member (PRD F4.5, F4.7). The one answer the client enforces on its own writes and on what it accepts
+    /// from others.
     ///
-    /// **Not cryptographic.** A read-only member holds the vault key and a former member holds every key from their
-    /// time, so either can produce a ciphertext that decrypts. What stops it counting is that every member's client
-    /// judges the author of what it merges (`MembershipLedger.writeStanding(of:)`), and the transport's own
-    /// permission where it has one (CloudKit's read-only participant). The UI must say so.
+    /// **Not cryptographic.** A former member holds every key from their time, so they can produce a ciphertext that
+    /// decrypts. What stops it counting is that every member's client judges the author of what it merges
+    /// (`MembershipLedger.writeStanding(of:)`).
     public func writePermission(for accountID: UUID) -> WritePermission {
         guard !isDeleted else { return .refused(.vaultDeleted) }
-        guard let member = member(accountID) else { return .refused(.notAMember) }
-        return member.role.mayWrite ? .allowed : .refused(.readOnly)
+        return member(accountID) == nil ? .refused(.notAMember) : .allowed
     }
 }
 

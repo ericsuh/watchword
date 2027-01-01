@@ -57,7 +57,7 @@ extension AdversarialSharingTests {
             #expect(ledger.writePermission(for: household.owner.accountID) == .refused(.requiresNewerVersion))
             #expect(throws: SharingError.requiresNewerVersion) {
                 try ledger.proposeRoleChange(
-                    of: household.writer.accountID, to: .readOnly, signedBy: household.owner.keyset)
+                    of: household.writer.accountID, to: .administrator, signedBy: household.owner.keyset)
             }
             #expect(throws: SharingError.requiresNewerVersion) {
                 try RotationPlanner.plan(.routine, ledger: ledger, signedBy: household.administrator.keyset)

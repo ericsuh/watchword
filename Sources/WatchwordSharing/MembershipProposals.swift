@@ -83,31 +83,14 @@ extension MembershipLedger {
     }
 
     /// Signs the record that changes a member's role. Granting or revoking the administrator role is the owner's
-    /// alone ("admin succession", §8.3).
-    ///
-    /// - Parameter writeCut: which of the member's writes count from now on, when the change makes a member who
-    ///   could write read-only or ends an administrator's role (`requiresWriteCut(changingRoleOf:to:)`): what this
-    ///   device has merged of theirs, taken after one more sync pass. `nil` for every other change of role.
-    /// - Throws: `SharingError.writeCutRequired` or `writeCutNotExpected` if `writeCut` is not what the change needs.
-    public func proposeRoleChange(
-        of accountID: UUID, to role: MemberRole, writeCut: WriteCut?, signedBy keyset: Keyset
-    ) throws -> MembershipRecord {
-        try propose(.changeRole(accountID, to: role), newKeyID: nil, adding: nil, writeCut: writeCut, signedBy: keyset)
-            .record
-    }
-
-    /// Whether the record that gives `accountID` the role `role` must carry a `WriteCut`: it makes a member who can
-    /// write read-only, or it ends an administrator's role, a demotion to read-write included (§8.7). The second is
-    /// what bounds a former administrator's renames of the vault: without a cut in that record, nothing would say
-    /// which of their descriptions were written while they held the role.
-    public func requiresWriteCut(changingRoleOf accountID: UUID, to role: MemberRole) -> Bool {
-        MembershipRules.accountWhoseWorkIsCut(by: .changeRole(accountID, to: role), in: state) != nil
-    }
-
-    /// Whether the record that removes `accountID`, or carries out their departure, must carry a `WriteCut`: they
-    /// can write now (§8.7). A read-only member's writes were settled when they became read-only, or never counted.
-    public func requiresWriteCut(removing accountID: UUID) -> Bool {
-        MembershipRules.accountWhoseWorkIsCut(by: .removeMember(accountID), in: state) != nil
+    /// alone ("admin succession", §8.3), and those are the only changes there are. What the member wrote counts as
+    /// before: they are a member still.
+    public func proposeRoleChange(of accountID: UUID, to role: MemberRole, signedBy keyset: Keyset) throws
+        -> MembershipRecord
+    {
+        // The verifier lets an older chain's change to or from read-only pass as no change; nothing new is signed so.
+        guard state.member(accountID)?.role != role else { throw MembershipError.roleUnchanged }
+        return try propose(.changeRole(accountID, to: role), newKeyID: nil, adding: nil, signedBy: keyset).record
     }
 
     /// Whether `signer` may remove `accountID`, or carry out their departure, on the current head: an administrator,
@@ -141,11 +124,11 @@ extension MembershipLedger {
         guard epoch <= MembershipLimits.maximumEpoch else { throw SharingFormatError.epochOutOfRange(epoch) }
         // Before signing anything: nothing this account is not allowed to do gets its signature.
         try MembershipRules.authorise(operation, by: signer, in: state)
-        // A cut exactly where a permission to write or an administrator role ends: an integrator that forgot one is
-        // told, not given an empty one that would count nothing of the member's work.
-        let endsPermission = MembershipRules.accountWhoseWorkIsCut(by: operation, in: state) != nil
-        guard endsPermission || writeCut == nil else { throw SharingError.writeCutNotExpected }
-        guard !endsPermission || writeCut != nil else { throw SharingError.writeCutRequired }
+        // A cut exactly where a membership ends: an integrator that forgot one is told, not given an empty one that
+        // would count nothing of the member's work.
+        let endsMembership = MembershipRules.departingAccount(of: operation) != nil
+        guard endsMembership || writeCut == nil else { throw SharingError.writeCutNotExpected }
+        guard !endsMembership || writeCut != nil else { throw SharingError.writeCutRequired }
 
         var entries = state.members.map(MembershipRecord.Entry.init)
         switch operation {

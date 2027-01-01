@@ -194,41 +194,42 @@ extension AdversarialSharedVaultTests {
         #expect(ItemMerge.sameState(ownerCopy, memberCopy))
     }
 
-    /// Threat: review finding S44. A member demoted to read-only (A4 until then) whose client has not been shown the
-    /// record, with a store (A1) that withholds it from them and from another member's device. The owner renames the
-    /// bank item; the demoted member's client merges the rename and writes a late title over it, its stamp saying it
-    /// had seen the owner's. The other member's device merges both in one sync, so the person is shown only the late
-    /// title, and renames the item again. That edit was made on a copy that held the late write, so its stamp has seen
-    /// the owner's rename through it, and would supersede it everywhere: titles have no history, and the owner's
-    /// would be gone, though the late write counts nowhere. A version whose clock holds an edit that does not count is
-    /// built on it, and is held aside like the edit. (Before S46 the test also held the owner's stream back from the
-    /// other member's device, which merged the late title alone; a version claiming edits that device has not been
-    /// shown published now waits for them, so it no longer merges it at all.)
-    @Test("a demoted member's late edit lends its knowledge to no edit made on top of it")
-    func lateKnowledgeOfADemotedMember() async throws {
+    /// Threat: review finding S44. A removed member (A5) whose client has not been shown the record, with a store (A1)
+    /// that withholds it from them and from another member's device. The owner renames the bank item; the removed
+    /// member's client merges the rename and writes a late title over it, its stamp saying it had seen the owner's. The
+    /// other member's device merges both in one sync, so the person is shown only the late title, and renames the item
+    /// again. That edit was made on a copy that held the late write, so its stamp has seen the owner's rename through
+    /// it, and would supersede it everywhere: titles have no history, and the owner's would be gone, though the late
+    /// write counts nowhere. A version whose clock holds an edit that does not count is built on it, and is held aside
+    /// like the edit. (Before S46 the test also held the owner's stream back from the other member's device, which
+    /// merged the late title alone; a version claiming edits that device has not been shown published now waits for
+    /// them, so it no longer merges it at all.)
+    @Test("a removed member's late edit lends its knowledge to no edit made on top of it")
+    func lateKnowledgeOfARemovedMember() async throws {
         let household = SharedVaultHousehold()
         let owner = try await household.account(seed: 2_200)
-        let (demoted, demotedView) = try await household.withheldAccount(seed: 2_217)
+        let (removed, removedView) = try await household.withheldAccount(seed: 2_217)
         let (member, memberView) = try await household.withheldAccount(seed: 2_234)
         let vaultID = try await owner.session.createVault(name: "Household").id
         try await owner.session.shareVault(vaultID)
-        try await owner.invite(demoted, to: vaultID, as: .readWrite, owner: owner)
+        try await owner.invite(removed, to: vaultID, as: .readWrite, owner: owner)
         try await owner.invite(member, to: vaultID, as: .readWrite, owner: owner)
         let bank = try await owner.session.save(Self.bank(in: vaultID))
-        try await Self.syncAll([owner, demoted, member])
-        await demotedView.withholdNew(under: SharingObjectLocation.vaultPrefix(vaultID))
+        try await Self.syncAll([owner, removed, member])
+        await removedView.withholdNew(under: SharingObjectLocation.vaultPrefix(vaultID))
         await memberView.withholdNew(under: SharingObjectLocation.vaultPrefix(vaultID))
-        try await owner.session.changeRole(of: demoted.accountID, in: vaultID, to: .readOnly)
 
+        // Renamed under the key the removed member still holds, which is how their client comes to merge it.
         var renamed = try await owner.session.item(id: bank.id)
         renamed.title = "Owner's title"
         try await owner.session.save(renamed)
         try await owner.session.sync()
-        try await demoted.session.sync()
-        var late = try await demoted.session.item(id: bank.id)
+        try await owner.session.removeMember(removed.accountID, from: vaultID)
+        try await removed.session.sync()
+        var late = try await removed.session.item(id: bank.id)
         late.title = "Late title"
-        try await demoted.session.save(late)
-        try await demoted.session.sync()
+        try await removed.session.save(late)
+        try await removed.session.sync()
         try await member.session.sync()
         #expect(try await member.session.item(id: bank.id).title == "Late title")
         var onTop = try await member.session.item(id: bank.id)

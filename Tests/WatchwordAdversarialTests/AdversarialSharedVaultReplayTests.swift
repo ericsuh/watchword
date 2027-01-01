@@ -53,7 +53,7 @@ extension AdversarialSharedVaultTests {
 
         // And through the session: a change of membership, and the writer's segments, in one sync.
         let newcomer = try await household.account(seed: 12011)
-        try await owner.invite(newcomer, to: vaultID, as: .readOnly, owner: owner)
+        try await owner.invite(newcomer, to: vaultID, as: .readWrite, owner: owner)
         await view.reveal()
         try await judge.session.sync()
         try await judge.session.sync()

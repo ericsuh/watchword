@@ -66,13 +66,14 @@ extension VaultSession {
 // The review of round 24 (docs/06-adversarial-review.md Z267 on): a take-out that is owed (`takeOutsOwed`, Z262) and
 // what the sync does meanwhile, in the suite "shared vaults through the session".
 extension AdversarialSharedVaultTests {
-    /// Z262's setting: a demoted member's late write that the member merged before learning of the demotion, the
+    /// Z262's setting: a removed member's late write that the member merged before learning of the removal, the
     /// member's device relaunched over `failing` with a replay owed, and a permanent deletion in the member's Personal
-    /// vault queued before that.
+    /// vault queued before that. Without `replayOwed` no replay is asked for either, as where a revocation, which
+    /// brings no key, moves what counts.
     struct OwedTakeOut {
         let household: SharedVaultHousehold
         let owner: SharingAccount
-        let demoted: SharingAccount
+        let removed: SharingAccount
         let member: SharingAccount
         let vaultID: UUID
         let bank: UUID
@@ -85,32 +86,32 @@ extension AdversarialSharedVaultTests {
     static func owedTakeOut(replayOwed: Bool = true, memberRole: MemberRole = .readWrite) async throws -> OwedTakeOut {
         let household = SharedVaultHousehold()
         let owner = try await household.account(seed: 900)
-        let (demoted, demotedView) = try await household.withheldAccount(seed: 917)
+        let (removed, removedView) = try await household.withheldAccount(seed: 917)
         let (member, memberView) = try await household.withheldAccount(seed: 934)
         let vaultID = try await owner.session.createVault(name: "Household").id
         try await owner.session.shareVault(vaultID)
-        try await owner.invite(demoted, to: vaultID, as: .readWrite, owner: owner)
+        try await owner.invite(removed, to: vaultID, as: .readWrite, owner: owner)
         try await owner.invite(member, to: vaultID, as: memberRole, owner: owner)
         let bank = try await owner.session.save(Self.bank(in: vaultID))
         let personal = try #require(try await member.vault.store.loadAccount()?.personalVaultID)
         let doomed = try await member.session.save(Self.bank(in: personal))
-        try await Self.syncAll([owner, demoted, member])
-        var before = try await demoted.session.item(id: bank.id)
-        before.title = "Written while read-write"
-        try await demoted.session.save(before)
-        try await Self.syncAll([demoted, owner, member])
+        try await Self.syncAll([owner, removed, member])
+        var before = try await removed.session.item(id: bank.id)
+        before.title = "Written while a member"
+        try await removed.session.save(before)
+        try await Self.syncAll([removed, owner, member])
 
-        // The demotion is withheld from both members; the demoted member writes late, and the member merges it.
-        await demotedView.withholdNew(under: SharingObjectLocation.vaultPrefix(vaultID))
+        // The removal is withheld from both members; the removed member writes late, and the member merges it.
+        await removedView.withholdNew(under: SharingObjectLocation.vaultPrefix(vaultID))
         await memberView.withholdNew(under: SharingObjectLocation.vaultPrefix(vaultID))
-        try await owner.session.changeRole(of: demoted.accountID, in: vaultID, to: .readOnly)
-        try await demoted.session.save(
-            Self.setting(.password, to: "late-password", in: try await demoted.session.item(id: bank.id)))
-        try await demoted.session.sync()
+        try await owner.session.removeMember(removed.accountID, from: vaultID)
+        try await removed.session.save(
+            Self.setting(.password, to: "late-password", in: try await removed.session.item(id: bank.id)))
+        try await removed.session.sync()
         try await member.session.sync()
         #expect(try await member.session.item(id: bank.id).field(.password)?.value == "late-password")
         try await owner.session.sync()
-        // A deletion of the member's own, in a vault the demotion does not touch.
+        // A deletion of the member's own, in a vault the removal does not touch.
         try await member.session.trash(id: doomed.id)
         try await member.session.deletePermanently(id: doomed.id)
 
@@ -132,9 +133,11 @@ extension AdversarialSharedVaultTests {
         if replayOwed {
             await relaunched.session.requestReplay(vaultID)
             #expect(await relaunched.session.replayIsRequested(vaultID), "no replay owed: nothing is tested")
+        } else {
+            try await relaunched.session.takeInMembershipWithoutReplayForTest(vaultID)
         }
         return OwedTakeOut(
-            household: household, owner: owner, demoted: demoted, member: member, vaultID: vaultID, bank: bank.id,
+            household: household, owner: owner, removed: removed, member: member, vaultID: vaultID, bank: bank.id,
             personal: personal,
             sync: sync, failing: failing, relaunched: relaunched)
     }
@@ -147,7 +150,7 @@ extension AdversarialSharedVaultTests {
     }
 
     /// Once a take-out has finished, the edit, built on the late write, is held aside here with it, as an edit made
-    /// before this device learnt of the demotion is with no failure at all (S44), and the deletions wait for it like
+    /// before this device learnt of the removal is with no failure at all (S44), and the deletions wait for it like
     /// for any work of this device's that reached nobody (Z44), until the person discards it under Held-Aside Changes,
     /// as here; then a sync sends them.
     static func discardTheHeldAsideEdit(_ setting: OwedTakeOut, after last: AccountSyncReport, in session: VaultSession)
@@ -163,7 +166,7 @@ extension AdversarialSharedVaultTests {
         _ = try await session.syncAll()
     }
 
-    /// Threat: a demoted member (A4) whose late write this device merged before it learnt of the demotion, and a sync
+    /// Threat: a removed member (A4) whose late write this device merged before it learnt of the removal, and a sync
     /// state store that fails the reads of both take-outs of one sync, the sharing pass's and the replay loop's (a busy
     /// or damaged database); the review of round 24 (Z267, the replay loop's failure path of Z262, pinned by nothing).
     /// `prepareSharedReplay` must throw, so that no replay runs after a take-out that did not finish, and the replay
@@ -211,7 +214,7 @@ extension AdversarialSharedVaultTests {
         }
         #expect(last.takeOutUnfinished.isEmpty, "a take-out that finished is still reported unfinished")
         let settled = try await again.session.item(id: setting.bank)
-        #expect(settled.field(.password)?.value == "bank-password", "the demoted member's late write was kept")
+        #expect(settled.field(.password)?.value == "bank-password", "the removed member's late write was kept")
         try await Self.discardTheHeldAsideEdit(setting, after: last, in: again.session)
         #expect(
             try await setting.sync.state.pendingDeletions(vaultID: setting.personal).isEmpty,
@@ -242,7 +245,7 @@ extension AdversarialSharedVaultTests {
         #expect(await member.session.judgementIsSettled(vaultID))
     }
 
-    /// Threat: a demoted member (A4) whose late write this device merged before it learnt of the demotion, and a record
+    /// Threat: a removed member (A4) whose late write this device merged before it learnt of the removal, and a record
     /// store whose listing fails once in the middle of the sharing pass's take-out (a busy or damaged database), after
     /// it has taken the late write's row out; the review of round 25 (Z274, finding 2, Z269 across a relaunch). The
     /// take-out throws with the row out of the vault and the vault owed (`takeOutsOwed`), which is in memory. If the
@@ -256,6 +259,16 @@ extension AdversarialSharedVaultTests {
         let (member, vaultID) = (setting.member, setting.vaultID)
         let key = RecordKey(recordID: setting.bank, kind: .item)
         await setting.relaunched.session.lock()
+        // What the owner's device published since the removal, its re-seal of the item among it, is not shown: merged,
+        // it would rebuild the item with no replay, and nothing would be tested.
+        let view = try #require(setting.sync.transport as? WithholdingTransport)
+        let ownerDevice = try #require(try await setting.owner.vault.store.loadAccount()).deviceID
+        let merged = try #require(try await setting.sync.state.loadState(vaultID: vaultID)?.merged[ownerDevice])
+        await view.withhold(
+            Set(
+                (merged + 1...merged + 20).map {
+                    SyncObjectLocation.segment(vaultID: vaultID, author: ownerDevice, sequence: $0).name
+                }))
         let listing = ListingFailingStore(base: member.vault.store)
         let failing = TestVault(
             store: listing, keychain: member.vault.keychain, biometrics: member.vault.biometrics,
@@ -287,7 +300,7 @@ extension AdversarialSharedVaultTests {
         #expect(await again.session.judgementIsSettled(vaultID))
     }
 
-    /// Threat: a demoted member (A4) whose late write this device merged before it learnt of the demotion, the person's
+    /// Threat: a removed member (A4) whose late write this device merged before it learnt of the removal, the person's
     /// edit of that item made before the sync, and a sync state store that fails the sharing pass's take-out (a busy
     /// or damaged database); the review of round 24 (Z270, finding 7, a window of the design's that Z262 made sure
     /// ends). While the take-out was owed the vault's first pass still published, so the edit went out on a version

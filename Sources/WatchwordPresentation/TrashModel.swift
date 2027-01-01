@@ -91,7 +91,7 @@ public struct TrashRow: Hashable, Sendable, Identifiable {
     }
 
     /// Which device's unlock is not said, because it need not be this one or, in a shared vault, this person's. Only
-    /// one that may change the vault purges it (`VaultSession.purgeExpiredTrash`): a read-only member's does not.
+    /// one that may change the vault purges it (`VaultSession.purgeExpiredTrash`): a former member's does not.
     static let purge =
         "is deleted permanently at the next unlock with an account password, on any device that may change its vault."
 

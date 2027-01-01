@@ -77,8 +77,8 @@ extension AdversarialSharedVaultTests {
         try await owner.session.sync()
         #expect(try await household.transport.fetch(genesis, maximumLength: 1 << 16) == bytes)
         let member = try await household.account(seed: 5021)
-        try await owner.invite(member, to: vaultID, as: .readOnly, owner: owner)
-        #expect(try await member.session.sharedVaultStatus(vaultID).role == .readOnly)
+        try await owner.invite(member, to: vaultID, as: .readWrite, owner: owner)
+        #expect(try await member.session.sharedVaultStatus(vaultID).role == .readWrite)
     }
 
     /// Threat: someone with the device's files (A8) plants rows in the sharing state naming a vault that is the

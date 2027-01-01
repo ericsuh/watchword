@@ -19,12 +19,14 @@ import WatchwordCrypto
 ///   5 rotateKey     —
 ///   6 deleteVault   —
 /// vaultKeyID 16  keyEpoch u64
-/// writeCutLength u16 (0...2048), write cut       (empty unless the operation ends an account's permission to write
-///                                                 or its administrator role)
+/// writeCutLength u16 (0...2048), write cut       (empty unless the operation ends an account's membership)
 /// memberCount u16 (1...64), then per member, strictly ascending by account ID:
 ///   account 16  role u8  since u64  X25519 key 32  Ed25519 key 32  bundle self-signature 64
 /// signature 64                                   (nothing after)
 /// ```
+///
+/// A role byte of 3, the retired read-only role, is read as 2 and never written (`MemberRole`). The signature and the
+/// hash are over the bytes as they were signed (`signedContent`), so such a record keeps its identity.
 ///
 /// **Everything is in the clear, and signed; nothing is sealed under the vault key.** An invitee must be able to
 /// check the whole chain back to the owner *before* holding the key, and a member added after a rotation holds no
@@ -140,18 +142,23 @@ public struct MembershipRecord: Sendable, Hashable {
     public let operation: Operation
     public let vaultKeyID: UUID
     public let keyEpoch: UInt64
-    /// Which of an account's writes still count, when the operation ends that account's permission to write (a
-    /// removal or departure of a member who could write, a change of role to read-only) or its administrator role
-    /// (any of those for an administrator, and a demotion to read-write; §8.7). `WriteCut.nothing` on every other
-    /// record. Being signed with the rest, it is the same on every device that accepts the record.
+    /// Which of an account's writes still count, when the operation ends that account's membership (§8.7).
+    /// `WriteCut.nothing` on every other record this version signs. Being signed with the rest, it is the same on
+    /// every device that accepts the record.
     public let writeCut: WriteCut
     /// The member list after the operation, in ascending order of account ID.
     public let entries: [Entry]
     public let signature: [UInt8]
+    /// Every byte before the signature: what the signature covers and what the record's hash is taken over. A parsed
+    /// record keeps the bytes it was parsed from, never an encoding made again from its fields: those read the retired
+    /// role as another, and the signature is over what was signed.
+    public let signedContent: [UInt8]
 
+    /// - Parameter signedContent: the bytes a parsed record was read from; `nil` encodes the fields.
     init(
         vaultID: UUID, epoch: UInt64, previousHash: MembershipHash, signer: UUID, operation: Operation,
-        vaultKeyID: UUID, keyEpoch: UInt64, writeCut: WriteCut, entries: [Entry], signature: [UInt8]
+        vaultKeyID: UUID, keyEpoch: UInt64, writeCut: WriteCut, entries: [Entry], signature: [UInt8],
+        signedContent: [UInt8]? = nil
     ) {
         self.vaultID = vaultID
         self.epoch = epoch
@@ -163,6 +170,11 @@ public struct MembershipRecord: Sendable, Hashable {
         self.writeCut = writeCut
         self.entries = entries.sorted { $0.accountID.sharingPrecedes($1.accountID) }
         self.signature = signature
+        self.signedContent =
+            signedContent
+            ?? MembershipRecord.content(
+                vaultID: vaultID, epoch: epoch, previousHash: previousHash, signer: signer, operation: operation,
+                vaultKeyID: vaultKeyID, keyEpoch: keyEpoch, writeCut: writeCut, entries: self.entries)
     }
 
     /// Builds and signs a record as `keyset`'s account.
@@ -180,8 +192,11 @@ public struct MembershipRecord: Sendable, Hashable {
             entries: unsigned.entries, signature: try keyset.sign(unsigned.signedContent, domain: .membership))
     }
 
-    /// Every byte before the signature: what the signature covers and what the record's hash is taken over.
-    public var signedContent: [UInt8] {
+    /// The one encoding of these fields, without the signature.
+    private static func content(
+        vaultID: UUID, epoch: UInt64, previousHash: MembershipHash, signer: UUID, operation: Operation,
+        vaultKeyID: UUID, keyEpoch: UInt64, writeCut: WriteCut, entries: [Entry]
+    ) -> [UInt8] {
         var out = MembershipRecord.magic
         out.append(MembershipRecord.formatVersion)
         out += vaultID.sharingBytes + SharingBytes.littleEndian(epoch) + previousHash.bytes + signer.sharingBytes
@@ -278,7 +293,8 @@ public struct MembershipRecord: Sendable, Hashable {
         try reader.finish()
         return MembershipRecord(
             vaultID: vaultID, epoch: epoch, previousHash: previousHash, signer: signer, operation: operation,
-            vaultKeyID: vaultKeyID, keyEpoch: keyEpoch, writeCut: writeCut, entries: entries, signature: signature)
+            vaultKeyID: vaultKeyID, keyEpoch: keyEpoch, writeCut: writeCut, entries: entries, signature: signature,
+            signedContent: Array(bytes.dropLast(signatureLength)))
     }
 
     /// A record in a format this version cannot read (a later format version, or this one with an operation it does
@@ -320,7 +336,7 @@ public struct MembershipRecord: Sendable, Hashable {
     }
 
     private static func role(_ raw: UInt8) throws -> MemberRole {
-        guard let role = MemberRole(rawValue: raw) else { throw SharingFormatError.unknownRole(raw) }
+        guard let role = MemberRole(recordByte: raw) else { throw SharingFormatError.unknownRole(raw) }
         return role
     }
 }

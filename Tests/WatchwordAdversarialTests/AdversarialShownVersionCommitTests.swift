@@ -223,7 +223,7 @@ extension AdversarialAccountScreenTests {
 }
 
 extension AdversarialSharedVaultTests {
-    /// Threat: A4, a demoted member whose late write this device merged. The take-out judges that row, holds it aside
+    /// Threat: A5, a removed member whose late write this device merged. The take-out judges that row, holds it aside
     /// and deletes it; the person's device has meanwhile put another version there, one nobody has published. Deleting
     /// by name alone took that one out, held aside nowhere.
     @Test("a take-out removes the row it judged, and never another in its place")

@@ -54,7 +54,6 @@ public struct MemberRow: Hashable, Sendable, Identifiable {
         case .owner: return "Owner"
         case .administrator: return "Administrator"
         case .readWrite: return "Can edit"
-        case .readOnly: return "Read only"
         }
     }
 }
@@ -148,17 +147,10 @@ public final class SharedVaultModel {
     }
     public var mayRotate: Bool { ownRole?.isAdministrator == true && !isReadOnly }
 
-    /// The roles `member` can be given by this account: the owner gives any role but owner to anyone else, an
-    /// administrator moves members who are not administrators between editing and reading (§8.3).
+    /// The roles `member` can be given by this account: only the owner makes an administrator, or ends the role (§8.1).
     public func roles(assignableTo member: MemberRow) -> [MemberRole] {
-        guard !isReadOnly, member.trust != .you, member.role != .owner, let ownRole else { return [] }
-        let choices: [MemberRole]
-        switch ownRole {
-        case .owner: choices = [.administrator, .readWrite, .readOnly]
-        case .administrator: choices = member.role == .administrator ? [] : [.readWrite, .readOnly]
-        case .readWrite, .readOnly: choices = []
-        }
-        return choices.filter { $0 != member.role }
+        guard !isReadOnly, member.trust != .you, member.role != .owner, ownRole == .owner else { return [] }
+        return [.administrator, .readWrite].filter { $0 != member.role }
     }
 
     public func mayRemove(_ member: MemberRow) -> Bool {
@@ -190,14 +182,10 @@ public final class SharedVaultModel {
         }
     }
 
-    /// Changes a member's role (F4.5). A demotion to read-only is followed by a key rotation, so that someone
-    /// invited later need not trust what only vouching attributes to them (review finding S42).
+    /// Changes a member's role (F4.5).
     public func changeRole(of member: MemberRow, to role: MemberRole) async {
         await perform {
             try await context.session.changeRole(of: member.id, in: vaultID, to: role)
-            if member.role.mayWrite && !role.mayWrite {
-                _ = try await context.session.rotateVaultKey(vaultID)
-            }
             try await readingAgain { try await reload() }
             notice = "\(member.name) is now \(MemberRow.name(of: role).lowercased())."
         }
@@ -464,13 +452,11 @@ public final class InvitationModel: WaitingScreen {
     }
 
     /// The roles an invitation can carry: never owner.
-    public static let roles: [MemberRole] = [.readWrite, .readOnly, .administrator]
+    public static let roles: [MemberRole] = [.readWrite, .administrator]
 
-    /// What the roles mean, under the role picker. Read-only is a rule the apps keep, not encryption, and the screen
-    /// must say so (PRD F4.5): a read-only member holds the vault's key like any other.
+    /// What the roles mean, under the role picker (PRD F4.5, F4.7).
     public static let roleExplanation =
-        "Administrators can invite and remove others. Read-only is a rule Watchword keeps, not encryption: a "
-        + "read-only member holds the vault's key like everyone else, and their copy of the app does not change items."
+        "Every member can change the vault's items and rename it. Administrators can also invite and remove others."
 
     /// Whether the person named the account with a fingerprint code (fallback). It only says which account: the check
     /// is still theirs to make.

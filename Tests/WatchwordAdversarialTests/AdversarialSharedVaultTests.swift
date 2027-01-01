@@ -116,52 +116,6 @@ struct AdversarialSharedVaultTests {
         #expect(try await newcomer.session.items(in: vaultID).items.allSatisfy { $0.id != planted.id })
     }
 
-    /// Threat: S28 for a demotion, where there is no transport step at all and no new key: a member made read-only
-    /// (A4) whose client has not been shown the record, with a store (A1) that hides it from them and from another
-    /// member's device, keeps writing. Their writes before the change count everywhere (they are inside the cut the
-    /// owner's device signed); the late one counts nowhere, including on the device that merged it before it knew.
-    @Test("a demoted member's late write is taken out again on a device that merged it")
-    func lateWriteOfADemotedMember() async throws {
-        let household = SharedVaultHousehold()
-        let owner = try await household.account(seed: 900)
-        let (demoted, demotedView) = try await household.withheldAccount(seed: 917)
-        let (member, memberView) = try await household.withheldAccount(seed: 934)
-        let vaultID = try await owner.session.createVault(name: "Household").id
-        try await owner.session.shareVault(vaultID)
-        try await owner.invite(demoted, to: vaultID, as: .readWrite, owner: owner)
-        try await owner.invite(member, to: vaultID, as: .readWrite, owner: owner)
-        let bank = try await owner.session.save(Self.bank(in: vaultID))
-        try await Self.syncAll([owner, demoted, member])
-        var before = try await demoted.session.item(id: bank.id)
-        before.title = "Written while read-write"
-        try await demoted.session.save(before)
-        try await Self.syncAll([demoted, owner, member])
-
-        await demotedView.withholdNew(under: SharingObjectLocation.vaultPrefix(vaultID))
-        await memberView.withholdNew(under: SharingObjectLocation.vaultPrefix(vaultID))
-        try await owner.session.changeRole(of: demoted.accountID, in: vaultID, to: .readOnly)
-        try await demoted.session.save(
-            Self.setting(.password, to: "late-password", in: try await demoted.session.item(id: bank.id)))
-        try await demoted.session.sync()
-        try await member.session.sync()
-        #expect(try await member.session.item(id: bank.id).field(.password)?.value == "late-password")
-
-        try await owner.session.sync()
-        #expect(try await owner.session.item(id: bank.id).field(.password)?.value == "bank-password")
-        await memberView.reveal()
-        try await Self.syncAll([member, owner, member])
-        let settled = try await member.session.item(id: bank.id)
-        #expect(settled.field(.password)?.value == "bank-password")
-        #expect(settled.title == "Written while read-write")
-        #expect(try await owner.session.item(id: bank.id).title == "Written while read-write")
-        // Shown the record at last, the demoted member's own client refuses further writes.
-        await demotedView.reveal()
-        try await demoted.session.sync()
-        await #expect(throws: SharedVaultError.writeRefused(.readOnly)) {
-            try await demoted.session.save(try await demoted.session.item(id: bank.id))
-        }
-    }
-
     /// Threat: someone with this device's files (A8) edits the saved stream index, which says which segment carried
     /// each version and so whose work it is, or puts another account's saved ledger in place of this one's. Neither
     /// is believed: the index is refused whole and rebuilt from the log, and a ledger that does not carry this
