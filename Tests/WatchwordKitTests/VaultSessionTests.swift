@@ -68,8 +68,9 @@ struct VaultSessionAccountTests {
     func calibration() async throws {
         let store = InMemoryRecordStore()
         // 50,000 iterations in 23 ms: 300 ms is 652,174 of them, above the floor, which a real clock here may give.
+        let keychain = FakeKeychain()
         let session = VaultSession(
-            store: store, keychain: FakeKeychain(), biometrics: FakeBiometricGate(),
+            store: store, keychain: keychain, biometrics: FakeBiometricGate(on: keychain),
             configuration: VaultConfiguration(appVersion: TestVault.appVersion, autoLock: .default(for: .mobile)),
             calibrationClock: SteppingClock(step: .milliseconds(23)))
         _ = try await session.createAccount(password: TestVault.password)
@@ -232,7 +233,8 @@ struct VaultSessionQuickUnlockTests {
 
     @Test("quick unlock needs biometrics to enable")
     func needsBiometrics() async throws {
-        let vault = TestVault(biometrics: FakeBiometricGate(.unavailable))
+        let vault = TestVault()
+        await vault.biometrics.set(.unavailable)
         try await vault.createAccount()
         await #expect(throws: VaultError.quickUnlockRefused(.biometryUnavailable)) {
             try await vault.session.enableQuickUnlock(password: TestVault.password)

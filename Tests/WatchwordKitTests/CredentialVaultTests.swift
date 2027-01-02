@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import WatchwordAutoFill
 import WatchwordEnvelope
+import WatchwordLinuxServices
 import WatchwordMatching
 import WatchwordModel
 import WatchwordStore
@@ -200,11 +201,14 @@ struct CredentialVaultTests {
     }
 
     /// The extension's unlock: a session over the same store and Keychain, unlocked by the Local Unlock Key the
-    /// Keychain releases, never by a flag. A refused quick unlock leaves the model locked and deletes the key.
-    @Test("the extension process unlocks through quick unlock only, and a refusal releases nothing")
-    func extensionUnlock() async throws {
+    /// Keychain releases, never by a flag. A quick unlock refused for a changed enrolment leaves the model locked, and
+    /// the session deletes the key and the state.
+    @Test(
+        "the extension process unlocks through quick unlock only, and a refusal releases nothing",
+        arguments: EmulatedDevice.InvalidatedKey.allCases)
+    func extensionUnlock(_ invalidatedKey: EmulatedDevice.InvalidatedKey) async throws {
         let clock = FakeClock()
-        let app = TestVault(clock: clock)
+        let app = TestVault(keychain: FakeKeychain(on: EmulatedDevice(invalidatedKey: invalidatedKey)), clock: clock)
         try await app.createAccount()
         let saved = try await app.session.save(libraryLogin(try await app.session.defaultVaultID()))
         try await app.session.enableQuickUnlock(password: TestVault.password)
@@ -220,11 +224,13 @@ struct CredentialVaultTests {
         // Biometric enrolment changed: the key is destroyed, and the model stays locked.
         await extensionProcess.session.lock()
         await app.biometrics.set(.enrolled(domainState: [0x09]))
+        await app.keychain.forgetChanges()
         await #expect(throws: VaultError.quickUnlockRefused(.enrolmentChanged)) {
             try await extensionProcess.session.quickUnlock()
         }
         let accountID = try #require(try await app.session.status().accountID)
-        #expect(await app.keychain.contains(.quickUnlockKey(accountID: accountID)) == false)
+        #expect(await app.keychain.hasDeleted(.quickUnlockKey(accountID: accountID)))
+        #expect(await app.keychain.hasDeleted(.quickUnlockState(accountID: accountID)))
         #expect(await model.password(for: choice, identifiers: [Self.page]) == .vaultLocked)
     }
 }

@@ -364,8 +364,10 @@ rule of its own. The store holds full item records only, and the extension's fir
   - `quickUnlockKey` — a random 256-bit Local Unlock Key (LUK) that wraps AUK; access control
     `biometryCurrentSet` (iOS) or `biometryCurrentSet .or .companion` (`.watch` before macOS 15)
     (macOS, F5.3), `WhenPasscodeSetThisDeviceOnly`; never `.userPresence`, `.devicePasscode` or
-    `.biometryAny`, which would let a known passcode or a newly enrolled face release it. Enrolment
-    change invalidates it automatically. A fresh LUK is generated on every password unlock.
+    `.biometryAny`, which would let a known passcode or a newly enrolled face release it. A change of
+    enrolment invalidates it for biometrics; on the Mac a paired companion device, such as an Apple Watch, is a
+    second way to it that the enrolment does not govern (§10, "What a changed enrolment stops"). A fresh LUK is
+    generated on every password unlock.
   - `quickUnlockState` — the policy inputs of F5.4 (password-unlock time, failure counter, app
     version, credential generation, biometric domain state) and the AUK sealed under the LUK as an
     `.accountHeader` envelope bound to the AUK's key ID and the credential generation. Kept in the
@@ -4409,6 +4411,26 @@ As built in milestone 2 (`WatchwordKit.VaultSession`):
   counts as a failed attempt, and three send the person back to the password. Bytes from the Keychain
   that fail to open the wrapped AUK, or an AUK that fails to open the keyset, destroy the enrolment;
   a bad vault-key row does not. This is the app's rule; the extension only refuses (below).
+- **What a changed enrolment stops** (F5.3). Two things refuse a face or finger added since the LUK was stored: the
+  Keychain, whose `biometryCurrentSet` invalidates the item, and the app, which compares the domain state before it
+  asks and then destroys the LUK. Apple does not say whether an invalidated item is gone or only refused
+  (`errSecAuthFailed`, as [a developer reports](https://developer.apple.com/forums/thread/690546)), nor whether the
+  enrolment put back as it was revives it (the tests assume not; a key that came back would go to the faces and
+  fingers it was stored under). Gone or refused, the session ends at the password, and the tests run over both: an
+  item that is gone is a changed enrolment, and quick unlock is off; one that is refused is a failed attempt, the
+  third destroys the LUK, and the password, which opens the vault at any time, sets quick unlock up again under a new
+  one. So of an enrolment changed and put back the screen may say "Not recognised" up to three times.
+- **The limit of that on the Mac.** There the access control is `biometryCurrentSet` *or* a paired companion device
+  (`companion`: an Apple Watch; Apple's
+  [`LACompanionType`](https://developer.apple.com/documentation/localauthentication/lacompaniontype) also names a Mac
+  and a Vision Pro), and nothing ties the companion to the enrolment. The app refuses where the domain state it
+  compares first has changed. The extension compares nothing, so after a finger is added a companion's approval may
+  still release the LUK to it, until the app next compares (a quick unlock or a password unlock there) and destroys
+  it. What that leaves open is an approval by a companion, not by the new finger. Three things are not known: whether
+  a companion paired *after* the LUK was stored can release it too; whether macOS 14, where the domain state is the
+  one of the biometrics-or-Watch policy, gives one at all (two that are missing compare as equal); and what happens
+  in practice, since nobody has tried it (`docs/manual-tests/quick-unlock.md`, "On a Mac, a Watch after a new
+  finger").
 - **The state written back is the enrolment's that is there.** A prompt can be up for minutes while the
   other process enrols again. The state is read with nothing awaited between it and the count written
   before the prompt, and read again after the keyset opened: the count is reset only in a state of the
@@ -4493,7 +4515,7 @@ and two processes that both keep that state would undo each other's steps. So:
 | | The app | The extension |
 | --- | --- | --- |
 | A refused quick unlock, the third failure, a key that is gone or wrong | Destroys the enrolment | Refuses with the same error and leaves it; the app meets the same facts and destroys it |
-| The biometric domain state | Compared with the one at enrolment | Not compared: it [differs between processes](https://developer.apple.com/documentation/localauthentication/lacontext/evaluatedpolicydomainstate). `biometryCurrentSet` refuses a changed enrolment in the Keychain |
+| The biometric domain state | Compared with the one at enrolment | Not compared: it [differs between processes](https://developer.apple.com/documentation/localauthentication/lacontext/evaluatedpolicydomainstate). `biometryCurrentSet` refuses a face or finger of a changed enrolment in the Keychain; on the Mac a paired Watch may still release the key ("What a changed enrolment stops", above) |
 | The anchor's intent (`trustedAnchor`) | Settled and written | Settled in memory. A step of the app's that is under way stays the app's |
 | After an unlock | Renews quick unlock, the signing key's copy and the registry; purges the trash; starts hygiene | None of it. It reads which vaults are shared |
 | No readable anchor | Goes on, and restores it from what the open keys can check | `deviceRegistryUnavailable`, unless the store has no account header row either (Z16) |
@@ -5749,7 +5771,7 @@ Package.swift (SwiftPM, tools 6.2, Swift 6 language mode)
                                 AppleFileAttributePolicy, ProductionComposition     [ADR 0012]
   Sources/WatchwordLinuxServices
                                 for tests alone: NoFileAttributePolicy,
-                                CorelibsURLSessionTransport                         [ADR 0012; Keychain to come]
+                                CorelibsURLSessionTransport, EmulatedKeychain       [ADR 0012]
   Sources/WatchwordTestSupport  seeded/broken generators (milestone 1); fakes for every port and
                                 scenario builders as the ports arrive
   Sources/WatchwordCommonServicesTestSupport
@@ -5770,11 +5792,12 @@ a port are the ADR guide's "Gaps in the tree today"); the service modules over i
 `WatchwordCommonServices`, and beside it, for tests alone, `WatchwordLinuxServices`; and `Apps/`. `SecureMemory` is
 under all of them, and the test support is in no product. `assert-no-dependencies.sh` holds the manifest to it and
 `assert-portable-core.sh` the sources (`07-supply-chain.md` §2). The two transport ports, the network, file-attribute
-and staging ports, and every port of the stores (records, sync state, sharing state, verified contacts, device-local
-records, the marker of stores seen) have a shared contract that every implementation is tested against, or is listed with
-the reason it is not (`mise-tasks/test/contract-runs.txt`). The apps get their production services from one factory,
-`ProductionComposition`, and make none themselves. Still to come from that decision: the Linux stand-in for the
-Keychain, and the contracts of the three ports about it.
+and staging ports, every port of the stores (records, sync state, sharing state, verified contacts, device-local
+records, the marker of stores seen) and the Keychain, biometric and device-key ports have a shared contract that every
+implementation is tested against, or is listed with the reason it is not (`mise-tasks/test/contract-runs.txt`). The real
+Keychain's runs only signed, on a developer's Mac (`mise run app:test-keychain`), and what takes a person or a state of
+the device is a manual case. The apps get their production services from one factory, `ProductionComposition`, and make
+none themselves.
 
 Ports (protocols) injected into the core: milestone 2 has `RecordStore`, `KeychainStore`, `BiometricGate` and
 `WallClock`; randomness is an injected `RandomNumberGenerator`. The device registry adds
@@ -6108,7 +6131,8 @@ Some of them hold a rule of their own:
   an unlock. Any later failure is of reading a vault that exists, and ends at the unlock screen with the message.
 
 Fakes live in
-`WatchwordTestSupport` (`FakeKeychain`, `FakeBiometricGate`, `FakeClock`, `TestVault`). Milestone 5 adds
+`WatchwordTestSupport` (`FakeKeychain` and `FakeBiometricGate`, controls over the one `EmulatedDevice` of
+`WatchwordLinuxServices`; `FakeClock`, `TestVault`). Milestone 5 adds
 `CredentialVault`, `CredentialIdentityPublisher` and `AutoFillClock` in `WatchwordAutoFill`, with `FakeCredentialVault`
 and `FakeCredentialIdentityPublisher` beside them.
 

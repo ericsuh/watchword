@@ -25,11 +25,11 @@ public struct TestVault: Sendable {
 
     /// A session over fresh fakes. KDF parameters are the floor (`KDFParameters.baseline`), which is the cheapest
     /// derivation the policy accepts; there is no test-only weaker setting. With `hygiene`, the idle timeout is one no
-    /// test reaches unless `autoLock` names another.
+    /// test reaches unless `autoLock` names another. `biometrics` is the gate of `keychain`'s own device unless given.
     public init(
         store: any RecordStore = InMemoryRecordStore(),
         keychain: FakeKeychain = FakeKeychain(),
-        biometrics: FakeBiometricGate = FakeBiometricGate(),
+        biometrics: FakeBiometricGate? = nil,
         clock: FakeClock = FakeClock(),
         appVersion: String = TestVault.appVersion,
         sync: SyncSettings? = nil,
@@ -44,6 +44,8 @@ public struct TestVault: Sendable {
         let seed = TestEnvironment.seed(fallback: 0) &+ seed
         let deviceKeys =
             deviceKeys ?? KeychainDeviceKeyStore(keychain: keychain, random: SeededGenerator(seed: seed &+ 0x5EED))
+        let biometrics = biometrics ?? FakeBiometricGate(on: keychain)
+        precondition(biometrics.device === keychain.device, "a gate and a Keychain of two devices")
         self.store = store
         self.keychain = keychain
         self.biometrics = biometrics
@@ -126,7 +128,7 @@ public struct TestVault: Sendable {
         return VaultSession(
             store: overItsPorts ? ReadOnlyRecordStore(store) : IdentityCheckingRecordStore(store),
             keychain: overItsPorts ? AutoFillKeychain(keychain) : keychain,
-            biometrics: FakeBiometricGate(biometrics),
+            biometrics: FakeBiometricGate(on: keychain, seenAs: biometrics),
             clock: clock,
             configuration: VaultConfiguration(
                 appVersion: appVersion, kdf: .fixed(.baseline), autoLock: .neverIdle, hygiene: hygiene,

@@ -8,9 +8,9 @@ import WatchwordCrypto
 public enum KeychainItem: Hashable, Sendable {
     /// The 16-byte Secret Key. No access-control prompt: unlocking already requires the password.
     case secretKey(accountID: UUID)
-    /// The 32-byte Local Unlock Key that wraps the Account Unlock Key for quick unlock. Released by the OS only after
-    /// biometric authentication against the *current* enrolment (`biometryCurrentSet`), so re-enrolment destroys it
-    /// (PRD F5.3).
+    /// The 32-byte Local Unlock Key that wraps the Account Unlock Key for quick unlock. Released by the OS only to a
+    /// face or finger of the enrolment it was stored under (`biometryCurrentSet`, PRD F5.3) or, on a Mac, by a paired
+    /// companion device such as an Apple Watch (docs/02-architecture.md §10).
     case quickUnlockKey(accountID: UUID)
     /// `QuickUnlockState`: the wrapped AUK and the policy inputs of F5.4. Not secret on its own (it is useless without
     /// the Local Unlock Key) but kept in the Keychain so the failure counter cannot be reset by editing a file.
@@ -53,7 +53,8 @@ public enum KeychainItem: Hashable, Sendable {
 }
 
 public enum KeychainError: Error, Equatable, Sendable {
-    /// The person dismissed the biometric prompt. Not counted as a failed attempt.
+    /// The person dismissed the biometric prompt. Counted towards the F5.4 limit: the attempt is counted before the
+    /// prompt and taken back only when the key it released opened the keyset.
     case userCancelled
     /// Biometric authentication failed. Counted towards the F5.4 limit.
     case authenticationFailed

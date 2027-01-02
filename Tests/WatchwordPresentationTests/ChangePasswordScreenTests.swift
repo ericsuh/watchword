@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WatchwordCrypto
+import WatchwordLinuxServices
 import WatchwordStore
 import WatchwordSync
 import WatchwordTestSupport
@@ -254,19 +255,25 @@ struct ChangePasswordScreenTests {
         #expect(model.unlockNotice == nil, "said of a change nobody asked for")
     }
 
-    @Test("quick unlock is said to be on where the change kept it, and off where it did not")
-    func quickUnlock() async throws {
+    /// Off means that the session destroyed the key and forgot the rest, and not that the OS may have.
+    @Test(
+        "quick unlock is said to be on where the change kept it, and off where it did not",
+        arguments: EmulatedDevice.InvalidatedKey.allCases)
+    func quickUnlock(_ invalidatedKey: EmulatedDevice.InvalidatedKey) async throws {
         for stays in [true, false] {
-            let vault = TestVault()
-            try await vault.createAccount()
+            let vault = TestVault(keychain: FakeKeychain(on: EmulatedDevice(invalidatedKey: invalidatedKey)))
+            let accountID = try await vault.createAccount().accountID
             try await vault.session.enableQuickUnlock(password: TestVault.password)
             if !stays { await vault.biometrics.set(TestVault.foreignEnrolment) }
+            await vault.keychain.forgetChanges()
             let model = ChangePasswordModel(context: ContextProbe().context(vault.session))
             Self.fill(model)
             await model.change()
             let said = try #require(model.done).paragraphs.joined(separator: "\n")
             #expect(said.contains("Biometric unlock is still on.") == stays)
             #expect(said.contains("Biometric unlock is off now.") == !stays)
+            #expect(await vault.keychain.hasDeleted(.quickUnlockKey(accountID: accountID)) == !stays)
+            #expect(await vault.keychain.hasDeleted(.quickUnlockState(accountID: accountID)) == !stays)
             await vault.session.lock()
             #expect(try await (vault.session.status().quickUnlock == .allowed) == stays, "the sentence is not true")
         }
@@ -283,6 +290,7 @@ struct ChangePasswordScreenTests {
         Self.fill(model)
         await model.change()
         await vault.keychain.refuseStores(of: [])
+        #expect(await !vault.keychain.contains(.quickUnlockKey(accountID: accountID)), "the key of before stayed")
         let said = try #require(model.done).paragraphs
         #expect(said.contains("Biometric unlock works again once you have unlocked Watchword with the new password."))
         #expect(!said.contains { $0.contains("still on") || $0.contains("off now") })

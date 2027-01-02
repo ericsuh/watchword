@@ -1,4 +1,4 @@
-"""mise-tasks/test/contract_runs.py: `test` holds the contract runs in its output, contract-runs.txt and the conformers in
+"""mise-tasks/test/contract_runs.py: `test`, and `app:test-keychain` for the signed host, hold the contract runs in its output, contract-runs.txt and the conformers in
 Sources/ and Apps/ to each other (ADR 0012, D2), so a run that stops happening fails."""
 
 import os
@@ -15,11 +15,11 @@ LIST = os.path.join(support.ROOT, "mise-tasks", "test", "contract-runs.txt")
 
 
 def printed(platform, listing=LIST):
-    """What a whole run on "linux" or "darwin" prints of its contracts, as the list has it."""
+    """What a whole run on "linux", on "darwin" or in "keychain-host" prints of its contracts, as the list has it."""
     with open(listing, encoding="utf-8") as handle:
         lines = [line.partition(": ") for line in handle.read().splitlines() if line and not line.startswith("#")]
     found = [entry.replace("run ", "contract-ran: ", 1) for place, _, entry in lines
-             if place in ("any", platform) and not entry.startswith("exempt ")]
+             if place in ((platform,) if platform == "keychain-host" else ("any", platform)) and not entry.startswith("exempt ")]
     return "".join(line + "\n" for line in found)
 
 
@@ -311,7 +311,8 @@ class ListTests(ContractRunsTestCase):
             ("run Thing Memory", "in no form"), ("any: run Thing Me.mory", "in no form"), ("any: run Thing", "in no form"),
             ("any: exempt Thing Double2", "in no form"), ("any: exempt Thing Double2: ", "in no form"),
             ("darwin: contract-declared: Thing Cloud roundTrip partly: why", "in no form"),
-            ("keychain-host: run Thing Other", "nothing checks a run at `keychain-host:`"),
+            ("keychain-host: run Thing Cloud\nkeychain-host: run Thing Cloud", "lists Thing Cloud twice"),
+            ("keychain-host: exempt Thing Cloud: why", "`keychain-host:` is for runs"),
             ("macos: run Thing Other", "nothing checks a run at `macos:`"),
         ):
             with self.subTest(line=line):
@@ -350,12 +351,63 @@ class ListTests(ContractRunsTestCase):
         self.assert_refused(self.check(), "no test-support module declares a contract")
 
 
+class KeychainHostTests(ContractRunsTestCase):
+    """What only a signed process can run (`app:test-keychain`), beside what `swift test` runs of the same type."""
+
+    HOSTED = ["keychain-host: run Thing Cloud", "keychain-host: contract-declared: Thing Cloud roundTrip manual: copies-by-hand"]
+
+    def setUp(self):
+        super().setUp()
+        self.listing = [line for line in self.LISTING if "Cloud" not in line] + [
+            "darwin: exempt Thing Cloud: it needs a signed process"] + self.HOSTED
+
+    def host(self, output=None):
+        return self.check(output, platform="keychain-host")
+
+    def test_each_run_answers_for_its_own_entries(self):
+        for platform in "Linux", "Darwin", "keychain-host":
+            with self.subTest(platform=platform):
+                self.assert_agrees(self.check(platform=platform))
+        # One that `swift test` runs as well has an entry, and its declarations, in both.
+        self.listing = self.LISTING + self.HOSTED
+        self.assert_agrees(self.check(platform="Darwin"))
+        self.assert_agrees(self.host())
+
+    def test_the_host_s_lines_are_asked_of_the_host_alone(self):
+        ran, declared = "contract-ran: Thing Cloud\n", "contract-declared: Thing Cloud roundTrip manual: copies-by-hand\n"
+        self.assert_refused(self.host(declared), "ThingContract did not run over Cloud, which `keychain-host:` requires")
+        self.assert_refused(self.host(""), "ThingContract did not run over Cloud", "no run declared this")
+        self.assert_refused(self.host(ran), "no run declared this, which is listed: " + declared.strip())
+        self.assert_refused(self.host(ran + declared + "contract-declared: Thing Cloud copies unmet: why\n"),
+                            "a run declared this, which is not listed on keychain-host: ")
+        self.assert_refused(self.host(ran + declared + "contract-ran: Thing Memory\n"),
+                            "ThingContract ran over Memory, which has no entry")
+        # And the other way: a run of `swift test` that took the host's place.
+        whole = printed("darwin", self.path("contract-runs.txt"))
+        self.assert_refused(self.check(whole + ran + declared, "Darwin"), "ran over Cloud, which is listed as exempt at `darwin:`",
+                            "a run declared this, which is not listed on darwin: ")
+
+    def test_its_entries_are_checked_with_the_rest_wherever_the_list_is(self):
+        for line, reason in (
+            ("keychain-host: run Thing Gone", "Thing Gone is listed at `keychain-host:`, and has no entry for `darwin:`"),
+            ("keychain-host: run Thing Stand", "Thing Stand is listed at `keychain-host:`, and has no entry for `darwin:`"),
+            ("keychain-host: contract-declared: Thing Memory copies unmet: why", "has no `run` entry there"),
+            ("keychain-host: contract-declared: Thing Cloud copies manual: nowhere", "has no case nowhere"),
+            ("keychain-host: contract-declared: Thing Cloud nothing unmet: why", "ThingContract has no obligation nothing"),
+        ):
+            for platform in "Linux", "keychain-host":
+                with self.subTest(line=line, platform=platform):
+                    self.listing.append(line)
+                    self.assert_refused(self.check(platform=platform), reason)
+                    self.listing.pop()
+
+
 class ListedRunsTests(support.ScriptTestCase):
     """The list as it is, over the sources as they are: the pull request that adds an implementation is told on any
     machine, for both platforms, before a run."""
 
     def test_every_conformer_is_listed(self):
-        for platform in ("Linux", "Darwin"):
+        for platform in ("Linux", "Darwin", "keychain-host"):
             with self.subTest(platform=platform):
                 self.write("log", printed(platform.lower()))
                 result = self.run_process([sys.executable, "-I", "-B", SCRIPT, "--log", self.path("log"), "--list", LIST,
@@ -366,7 +418,8 @@ class ListedRunsTests(support.ScriptTestCase):
         """`.enabled(if:)` would let one be skipped (ADR 0012, D2, "No environment skipping"). The run over the real
         CloudKit has one, so it asks the contract's `findings`, which print no line that could stand for an entry."""
         gated = []
-        for where, _, names in os.walk(os.path.join(support.ROOT, "Tests")):
+        places = [place for top in ("Tests", "Apps") for place in os.walk(os.path.join(support.ROOT, top))]
+        for where, _, names in places:
             for name in names:
                 if name.endswith(".swift"):
                     with open(os.path.join(where, name), encoding="utf-8") as handle:
@@ -375,6 +428,30 @@ class ListedRunsTests(support.ScriptTestCase):
                         if "Contract.violations(" in test and re.search(r"\.enabled\(|\.disabled\(", test):
                             gated.append(re.search(r"\bfunc (\w+)", test).group(1))
         self.assertEqual(gated, [])
+
+    def test_every_test_of_the_signed_host_needs_the_entitlement(self):
+        """The suite's initialiser asks, which Swift Testing runs before each test: a host signed without it fails them
+        all, and none can be skipped."""
+        directory = os.path.join(support.ROOT, "Apps", "KeychainContractTests")
+        names = sorted(os.listdir(directory))
+        self.assertEqual(names, ["SystemKeychainStoreContractTests.swift"])
+        with open(os.path.join(directory, names[0]), encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertEqual(text.count("@Suite("), 1)
+        self.assertRegex(text, r"\n    init\(\) throws \{\n        try #require\(Self\.isEntitled, ")
+        self.assertNotRegex(text, r"\.enabled\(|\.disabled\(|Test\.cancel|ProcessInfo|(?m:^\s*#if)")
+
+    def test_what_the_signed_host_compiles_again_needs_no_package(self):
+        """Only a Mac compiles that bundle, so what would stop it is read here: outside the package `package` is an
+        error, and the bundle links three of its modules (Apps/project.yml)."""
+        for name in "KeychainStoreContract.swift", "ContractDeclaration.swift":
+            with self.subTest(file=name):
+                path = os.path.join(support.ROOT, "Sources", "WatchwordTestSupport", name)
+                with open(path, encoding="utf-8") as handle:
+                    code = re.sub(r"//[^\n]*", "", handle.read())
+                self.assertNotRegex(code, r"\bpackage\b")
+                self.assertLessEqual(set(re.findall(r"(?m)^\s*import (\w+)", code)),
+                                     {"Foundation", "SecureMemory", "WatchwordKit"})
 
 
 if __name__ == "__main__":

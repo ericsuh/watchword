@@ -4,10 +4,10 @@ For whoever builds or reviews a slice of ADR 0012, usually a model. **Read the
 [ADR](0012-platform-ports-and-linux-ci.md) first**: it holds the decision and why; this holds the exact rules, names,
 signatures, checks and rejected alternatives. Where the two disagree, the ADR wins and this is a bug to fix.
 
-**Slices 1 to 4 are built** (D3, D5, D6, D1's modules and dependency rule, its file attributes and its network, D2's
-record of contract runs, for the five contracts there are, D2's production composition, the staging files, the stores'
-decisions, and D8's tripwire and audit). "Slice 4b" alone means the part of it that *Slices* gives the subject to.
-"Will" and "slice N" for a later slice mean the code does not exist until that slice lands.
+**Slices 1 to 4, 5a and 5b are built** (D3, D5, D6, D1's modules and dependency rule, its file attributes and its
+network, D2's record of contract runs and production composition, D4's Keychain emulation and contracts, the staging
+files, the stores' decisions, and D8's tripwire and audit). "Slice 4b" alone means the part of it that *Slices* gives
+the subject to. "Will" and "slice N" for a later slice mean the code does not exist until that slice lands.
 
 | To do this | Read |
 | --- | --- |
@@ -34,25 +34,17 @@ protocol (the 31 top-level protocols in `Sources/`, and `CloudKitDatabase` insid
 Slice 4b-3 closed the one place where the core reached a platform service directly: `StagingFolder`, which used
 `FileManager` itself, is `StagingFiles`.
 
-**Shared contracts exist for five ports only.** `SyncTransportContract`
-(`Sources/WatchwordTestSupport/SyncTransportContract.swift:9`) runs against the in-memory, directory and simulated
-transports on both platforms and against the iCloud Drive and CloudKit adapters on macOS; `BandTransportContract`
-(`Sources/WatchwordTestSupport/BandTransportContract.swift:8`) against the in-memory and hostile band transports;
-`FileAttributePolicyContract` (slice 4b-2) against the Apple policy, the no-op and the recorder; `StagingFilesContract`
-(slice 4b-3) against the one implementation; `HTTPTransportContract` (slice 4b-4) against the scripted transport and
-each platform's `URLSession` one. That is the model D2
-generalises. Nothing runs one behavioural specification against `FakeKeychain`, `InMemoryKeychainStore` and
-`SystemKeychainStore`; `LocalAuthenticationGate` has no test at all.
-
-**The Keychain's behaviour is asserted by a fake and checked nowhere.** `FakeKeychain`
-(`Sources/WatchwordTestSupport/Fakes.swift:47`) scripts biometric outcomes and drops biometry-bound items on an
-enrolment change (`:147-152`), and nearly every session test runs on it. The real adapter's round trip needs a signed,
-entitled process: under `swift test` and in CI it is skipped
-(`Tests/WatchwordAppleServicesTests/SystemKeychainStoreTests.swift:9-12`, `:50`), and it runs only through `mise run
-app:test-keychain --team <ID>` in the `WatchwordKeychainHost` app (`Apps/project.yml:238-278`), on a developer's Mac.
-The CI app-tests macOS leg compiles the same file unentitled (`Apps/project.yml:294-302`), so CI runs its error mapping
-(`SystemKeychainStoreTests.swift:62-68`) and the adversarial query-shape tests, nothing more. The port's error carries a
-raw `Int32` status, Security's codes (`unexpectedStatus(Int32)`, `Sources/WatchwordKit/Ports.swift:65`).
+**Shared contracts existed for five ports only** before slices 4c and 5 wrote the stores', the Keychain's, the biometric
+gate's and the device keys'. `SyncTransportContract` (`Sources/WatchwordTestSupport/SyncTransportContract.swift:9`) runs
+against the in-memory, directory and simulated transports on both platforms and against the iCloud Drive and CloudKit
+adapters on macOS; `BandTransportContract` (`Sources/WatchwordTestSupport/BandTransportContract.swift:8`) against the
+in-memory and hostile band transports; `FileAttributePolicyContract` (slice 4b-2) against the Apple policy, the no-op
+and the recorder; `StagingFilesContract` (slice 4b-3) against the one implementation; `HTTPTransportContract` (slice
+4b-4) against the scripted transport and each platform's `URLSession` one. That is the model D2 generalises. Slice 5b
+closed a gap that stood here: nothing ran one specification against the fake Keychain that nearly every session test
+trusts, the Debug builds' and the real one, and `LocalAuthenticationGate` had no test at all. What is left of it is that
+the real Keychain's contract runs only signed (*Residual risks*). The port's error carries a raw `Int32` status,
+Security's codes (`unexpectedStatus(Int32)`, `Sources/WatchwordKit/Ports.swift`).
 
 **No production composition is under test.** The `--uitest` launch builds in-memory ports throughout
 (`Apps/Shared/AppEnvironment.swift:82-109`); the production branch calls `ProductionComposition` (slice 4b-2), of which
@@ -364,7 +356,7 @@ it (slice 5c).
    should (the kit's contents are the core's `EmergencyKit`); a port for the PDF is not worth its cost while nothing
    else renders one.
 4. **`WatchwordLinuxServices`** (built in slice 4b-2 with its first member, `NoFileAttributePolicy`;
-   `CorelibsURLSessionTransport` in 4b-4; `EmulatedKeychain` comes in slice 5b): the implementations a Linux build uses
+   `CorelibsURLSessionTransport` in 4b-4, `EmulatedKeychain` in 5b): the implementations a Linux build uses
    where neither the core's in-memory set nor the common services apply. It holds `EmulatedKeychain` with the biometric
    enrolment it models (D4), the `FileAttributePolicy` no-op and the test transport over corelibs' `URLSession` (below);
    `UnavailableBiometricGate` stays where it is, in the core (`Sources/WatchwordKit/InMemoryPorts.swift:29`). **Test
@@ -559,11 +551,11 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
   operating-system or platform service (storage, the Keychain, biometrics, the network, a cloud, the file system, a
   system registry), now or as planned. Contracts now: in slice 4b, for the ports it adds, `HTTPTransport`,
   `FileAttributePolicy` and `StagingFiles`, and in slice 4c `RecordStore` and `SyncStateStore`, and in slice 5a
-  `SharingStateStore`, `VerifiedContactStore`, `DeviceLocalStore` and `SyncStoreMarker` (all built); in slice 5b,
-  `KeychainStore`, `BiometricGate` and `DeviceKeyStore`; and the existing `SyncTransport` and `BandTransport`.
-  **Contract with its first platform implementation**, in the same pull request: `BandStateStore` (its first persistent
-  store); `CredentialIdentityPublisher` (its `ASCredentialIdentityStore` service); `KeyBundleDirectory`, `SharingBoard`
-  and `ShareAccessControl` (their CloudKit services). An Apple implementation of a core port lives in
+  `SharingStateStore`, `VerifiedContactStore`, `DeviceLocalStore` and `SyncStoreMarker` and in slice 5b `KeychainStore`,
+  `BiometricGate` and `DeviceKeyStore` (all built); and the existing `SyncTransport` and `BandTransport`. **Contract
+  with its first platform implementation**, in the same pull request: `BandStateStore` (its first persistent store);
+  `CredentialIdentityPublisher` (its `ASCredentialIdentityStore` service); `KeyBundleDirectory`, `SharingBoard` and
+  `ShareAccessControl` (their CloudKit services). An Apple implementation of a core port lives in
   `WatchwordAppleServices`, never in `Apps/`, so every gate covers it. **A port and its contract land in the same pull
   request**: `FileAttributePolicy` and `StagingFiles` arrive with theirs in slice 4b.
 - **Not platform-facing**, so no contract: ports the core implements itself (`SyncKeyring`, `RecordMerger`,
@@ -611,21 +603,23 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
   met. The first is `CloudKitTransport`'s: it cannot hand over a second copy of a name (`heldCopies`), since a record
   name is unique in its zone. The parameter that says how `heldCopies` is run has no default, so a run plants copies or
   declares. The second is the Apple policy's protection class (`classReadsBack`, `manual`, D1), and its parameter has no
-  default either. The third is the Linux transport's reported redirect (`refusesReportedRedirect`, `unmet`, D1). The run
-  prints one line per declaration, in a fixed format: `contract-declared: <Port> <Implementation> <obligation>
-  <unmet|manual>: <reason or case>`. The first three fields are identifiers (`[A-Za-z_][A-Za-z0-9_]*`, no spaces, dots
-  or angle brackets), so after the `contract-declared: ` prefix the line splits on single spaces up to the next `: `,
-  and the reason or case is free text after it. **The implementation field always names the conforming type under
-  test**, by its declared name (`CloudKitTransport`, `DeletionRecordingStore`, `URLSessionTransport`), never what it was
-  built over: the suite that runs it says that (`CloudKitTransport` over `FakeCloudKitDatabase`, a decorator over
-  `InMemoryRecordStore`). An obligation is the name of its function in the contract, one that the contract's `findings`
-  calls. `ContractDeclaration`'s initialiser refuses a field that is not an identifier and a reason that is not one
-  line, so a malformed line cannot be printed; it and the evidence line take the implementation as a type, never as
-  text. An `unmet` obligation is still run, inside `withKnownIssue` as the suites already do for tracked gaps (Z15, Z16,
-  Z49), and **the run fails if it passes**: a stale declaration is caught, not kept. Where the failure is a trap that
-  would end the test process (corelibs' reported redirect, D1), the obligation is run as an exit test that also matches
-  the trap's message on standard error (`observing: [\.standardErrorContent]`), which works on Linux Swift 6.4.1 (probed
-  against that very trap), so a fixed toolchain, or a different trap, still fails the run. A `manual` one is not run.
+  default either. The third is the Linux transport's reported redirect (`refusesReportedRedirect`, `unmet`, D1). Slice
+  5b added the Keychain's: an enum names the obligations that need a person or a state of the device, and a run answers
+  each, checked or declared (D4). The run prints one line per declaration, in a fixed format: `contract-declared: <Port>
+  <Implementation> <obligation> <unmet|manual>: <reason or case>`. The first three fields are identifiers
+  (`[A-Za-z_][A-Za-z0-9_]*`, no spaces, dots or angle brackets), so after the `contract-declared: ` prefix the line
+  splits on single spaces up to the next `: `, and the reason or case is free text after it. **The implementation field
+  always names the conforming type under test**, by its declared name (`CloudKitTransport`, `DeletionRecordingStore`,
+  `URLSessionTransport`), never what it was built over: the suite that runs it says that (`CloudKitTransport` over
+  `FakeCloudKitDatabase`, a decorator over `InMemoryRecordStore`). An obligation is the name of its function in the
+  contract, one that the contract's `findings` calls. `ContractDeclaration`'s initialiser refuses a field that is not an
+  identifier and a reason that is not one line, so a malformed line cannot be printed; it and the evidence line take the
+  implementation as a type, never as text. An `unmet` obligation is still run, inside `withKnownIssue` as the suites
+  already do for tracked gaps (Z15, Z16, Z49), and **the run fails if it passes**: a stale declaration is caught, not
+  kept. Where the failure is a trap that would end the test process (corelibs' reported redirect, D1), the obligation is
+  run as an exit test that also matches the trap's message on standard error (`observing: [\.standardErrorContent]`),
+  which works on Linux Swift 6.4.1 (probed against that very trap), so a fixed toolchain, or a different trap, still
+  fails the run. A `manual` one is not run.
 - **No environment skipping.** No contract run an entry stands for is gated by `.enabled(if:)` or a runtime probe (a
   second run against the real service, `realCloudKit`, is opt-in, and prints neither line). Whether an implementation is
   run in a given process is a fact of the build, not a decision at run time: an implementation that cannot be
@@ -648,21 +642,23 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
   - `<location>: contract-declared: <Port> <Implementation> <obligation> <unmet|manual>: <reason or case>`: matched by
     the identical printed line.
 
-  The locations are `any:` (every `swift test`), `darwin:` (`swift test` on Apple platforms only), `linux:`
-  (`swift test` on Linux only), `keychain-host:` (the signed `app:test-keychain` run) and `app:` (an app suite).
-  **A conformer's locations follow from where it compiles**: `any`, since `swift test` builds every module on both
-  platforms, narrowed by the guards around it (a file of `WatchwordAppleServices` under `#if canImport(CloudKit)`:
-  `darwin`; `CorelibsURLSessionTransport`'s `#if os(Linux)`: `linux`); a conformer in `Apps/` is `app`. The check reads
-  those conditions, and refuses one it does not know rather than guess. It needs one entry, `run` or `exempt`, for each
-  of those locations, plus `keychain-host` where its contract run is compiled only into the signed host
+  The locations are `any:` (every `swift test`), `darwin:` (`swift test` on Apple platforms only), `linux:` (`swift
+  test` on Linux only), `keychain-host:` (the signed `app:test-keychain` run) and `app:` (an app suite). **A conformer's
+  locations follow from where it compiles**: `any`, since `swift test` builds every module on both platforms, narrowed
+  by the guards around it (a file of `WatchwordAppleServices` under `#if canImport(CloudKit)`: `darwin`;
+  `CorelibsURLSessionTransport`'s `#if os(Linux)`: `linux`); a conformer in `Apps/` is `app`. The check reads those
+  conditions, and refuses one it does not know rather than guess. It needs one entry, `run` or `exempt`, for each of
+  those locations, plus `keychain-host` where its contract run is compiled only into the signed host
   (`SystemKeychainStore`, D4). The unfiltered `test` task checks the `any:` entries, the `darwin:` ones on Darwin and
   the `linux:` ones on Linux; `app:test-keychain` checks the `keychain-host:` ones; an `app:` entry is checked by
-  `app:test` when the app runs a contract, and is otherwise `exempt`. Until those two tasks check anything, the list may
-  hold no `keychain-host:` entry and no `run` at `app:`: it would be believed for nothing. The slice that adds the first
-  (5, `SystemKeychainStore`) adds its check. The file is complete for the ports that have a contract: every
-  implementation is `run` where it compiles, but for the doubles of `WatchwordTestSupport` and two decorators that ship,
-  `ReadOnlyRecordStore` and `AuthenticatedSyncState`, `exempt` with their reasons. The entries of the ports slice 4b adds
-  include:
+  `app:test` when the app runs a contract, and is otherwise `exempt`. Until `app:test` checks anything, the list may
+  hold no `run` at `app:`: it would be believed for nothing. `app:test-keychain` does check (slice 5b: `contract_runs.py
+  --platform keychain-host`, over the signed run's output). `keychain-host:` takes `run` entries and their declarations
+  only, and each beside an entry for where the type compiles: `SystemKeychainStore` is `exempt` at `darwin:`, with that
+  reason. The file is complete for the ports that have a contract: every implementation is `run` where it compiles, but
+  for doubles of `WatchwordTestSupport`, two decorators that ship, `ReadOnlyRecordStore` and `AuthenticatedSyncState`,
+  and the extension's two refusing ports, `AutoFillKeychain` and `RefusingDeviceKeyStore`, all `exempt` with their
+  reasons. The entries of the ports slice 4b adds include:
 
   ```text
   any: run HTTPTransport ScriptedHTTPTransport
@@ -697,7 +693,7 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
     passed` for one whose tests are all disabled, so the files are read instead (`rerun.py required`). They call a test
     that cancels itself passed, so `assert-unsafe-confined.sh` refuses `Test.cancel`. `, may skip <test> ...` after the
     location names the tests that may be skipped, never all of a suite, and `test:scripts` holds the names to the tests
-    that state a condition (the real Keychain and the real CloudKit need a signed process). The list holds
+    that state a condition (the real CloudKit needs a signed process). The list holds
     `linux: SecureMemoryTests.SQLiteVersionTests` (D3) and a `darwin:` entry for each non-adversarial suite in a
     whole-file-guarded test file (all in `WatchwordAppleServicesTests`); `test:scripts` fails if the two lists and
     the suites `Tests/` declares differ, either way. Each slice adds its own, as 4b did for
@@ -709,20 +705,22 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
   meant) fails the run, rather than leaving a suite green with fewer tests.
 - **Where each runs.** On Linux (`swift test`): every contract against the in-memory implementations, the common
   services (real SQLite, the real file system) and the Linux services. On macOS (`swift test`): the same, except the
-  Linux transport, plus each Apple service that can run unattended: `CoordinatedFileSyncTransport`,
-  `CloudKitTransport` over `FakeCloudKitDatabase`, `LocalAuthenticationGate`'s CI-safe subset,
-  `AppleFileAttributePolicy` (the contract, and its purpose mapping for the iOS and the macOS family) and
-  `URLSessionTransport`. The CI-safe subset is environment-free, the same on a runner and on a developer's Touch ID
-  Mac: two calls agree, neither throws, and an `.enrolled` answer carries a non-empty domain state; no obligation
-  expects a particular answer for the machine. The `HTTPTransport` contract runs against a URL-loading stub, never the
-  network: `ScriptedHTTPTransport` everywhere; `URLSessionTransport` on macOS from the Apple services' test target,
+  Linux transport, plus each Apple service that can run unattended: `CoordinatedFileSyncTransport`, `CloudKitTransport`
+  over `FakeCloudKitDatabase`, `LocalAuthenticationGate`'s CI-safe subset, `AppleFileAttributePolicy` (the contract, and
+  its purpose mapping for the iOS and the macOS family) and `URLSessionTransport`. The CI-safe subset is
+  environment-free, the same on a runner and on a developer's Touch ID Mac: two calls agree, and an `.enrolled` answer
+  carries a non-empty domain state; no obligation expects a particular answer for the machine. That a change of
+  enrolment changes the answer is declared `manual`. The `HTTPTransport` contract runs against a URL-loading stub, never
+  the network: `ScriptedHTTPTransport` everywhere; `URLSessionTransport` on macOS from the Apple services' test target,
   every obligation met (what URLSession adds below it is its documented `platformAddedHeaders`, which the header
   obligation allows, not a declaration); `CorelibsURLSessionTransport` on Linux from
   `Tests/WatchwordLinuxServicesTests/HTTPTransportContractLinuxTests.swift`, one whole-file `#if os(Linux)` on the
   allowlist, with `refusesReportedRedirect` declared `unmet` and run as an exit test. The client's logic,
-  `TransportHTTPClient`, runs on both from `WatchwordHygieneTests` over `ScriptedHTTPTransport`.
-  `SystemKeychainStore` runs the Keychain contract only in the entitled `WatchwordKeychainHost`'s contract bundle
-  (`app:test-keychain`, local, signed; D4); CI keeps its unentitled error-mapping test.
+  `TransportHTTPClient`, runs on both from `WatchwordHygieneTests` over `ScriptedHTTPTransport`. `SystemKeychainStore`
+  runs the Keychain contract only in the entitled `WatchwordKeychainHost`'s contract bundle (`app:test-keychain`, local,
+  signed; D4); CI keeps its unentitled error-mapping test. The contracts of the three ports about the Keychain run over
+  their portable implementations from `WatchwordKitTests`, and `LocalAuthenticationGate`'s from
+  `WatchwordAppleServicesTests`.
 - **One production composition** (built in slice 4b-2, `stagingFiles` in 4b-3, `HygieneOptions.limits`
   in 4b-4). `WatchwordAppleServices` exports a single composition factory that every
   production construction in `Apps/` goes through, from both of `AppEnvironment`'s branches and from the views:
@@ -973,43 +971,68 @@ needed a change to pass on the pinned 3.55.0: the record-store and sync-state co
 
 ### D4. The Linux Keychain analogue is an emulation, test-only
 
-- **`EmulatedKeychain`** in `WatchwordLinuxServices` (D1), never in a product. It emulates what the core relies on:
-  item kinds and accessibility classes; a locked device refusing when-unlocked items with `interactionNotAllowed`;
-  `.quickUnlockKey` released only after a successful biometric evaluation of the current enrolment, and invalidated
-  when the enrolment changes; `ThisDeviceOnly` items absent after a modelled restore; delete semantics. A biometric
-  gate over the same model reports its enrolment, so a test changes it in one place. `FakeKeychain` and
-  `FakeBiometricGate` become thin test controls over it or are retired in its favour: one emulation, not two.
-  `WatchwordTestSupport` (whose `TestVault` builds sessions on the fake today) depends on `WatchwordLinuxServices`
-  for it; both are test-only, and `WatchwordLinuxServices` depends on no test module.
-- **`KeychainStoreContract`** encodes those claims. It runs on Linux and macOS against `EmulatedKeychain` and
-  `InMemoryKeychainStore`, and against `SystemKeychainStore` in the entitled host, reached this way (slice 5b):
-  - `WatchwordTestSupport` is not a product (`Package.swift`) and the Xcode bundles link only products
-    (`Apps/project.yml:260-272`), so the contract's source is **compiled a second time into the bundle**, as
-    `SystemKeychainStoreTests.swift` is today (`project.yml:263-264`, the one path `yaml-audit.py`'s
-    `OUTSIDE_SOURCES` allows, `:363-365`). The Keychain contract and the declaration type it uses
-    (`ContractDeclaration`) are therefore self-contained: they import `WatchwordKit` and `Foundation` (not `Testing`,
-    D2), and nothing else from `WatchwordTestSupport`. Their two paths, and the composition's smoke path (D2), join
-    `OUTSIDE_SOURCES`, with `test:scripts` cases. The bundle's own driver, the Swift Testing suite that calls them,
-    lives inside `Apps/` (`Apps/KeychainContractTests/`), where the bundle's other sources may.
+Built in slice 5b.
+
+- **`EmulatedDevice`** in `WatchwordLinuxServices` (D1), never in a product: one device's passcode, lock, biometric
+  enrolment, the person at the prompt, and the items it holds. `EmulatedKeychain` and `EmulatedBiometricGate` are
+  handles on it, so a test changes an enrolment in one place. It does to the items what `SystemKeychainStore` asks of
+  the real Keychain: a locked device refuses a read with `interactionNotAllowed`; `.quickUnlockKey` is released only to
+  a person the current enrolment recognises, and to nobody once that enrolment changes; with the passcode off every item
+  goes and none is stored; none goes to the device a backup is restored onto. `FakeKeychain` and `FakeBiometricGate` are
+  test controls over it (they count reads, script outcomes and fail on demand), and a session's two must share a device:
+  one emulation, not two. `WatchwordTestSupport` depends on `WatchwordLinuxServices` for it; both are test-only, and
+  `WatchwordLinuxServices` depends on no test module.
+- **What it assumes.** What neither Apple's documentation nor the adapter shows, the contract leaves unstated or open,
+  and the emulation marks "Assumed" where it does it: that a locked device refuses a write, allows a delete and still
+  says of an item that is not there that it is not; that the Local Unlock Key cannot be stored with no biometrics
+  available, and is kept and answered `biometryUnavailable` meanwhile; that an enrolment put back revives nothing; and
+  the errors of refused stores. Where the session could end differently, the device is told which it is and the tests
+  run over each: an **invalidated Local Unlock Key** is gone, or kept and refused (`EmulatedDevice.InvalidatedKey`), and
+  the contract takes either. It is kept by default: the emulation does nothing for the session that the session must do
+  itself, so a test that finds the key gone has shown who destroyed it. For the same reason a store of that key takes
+  the old one away before anything can refuse it, as the adapter does.
+- **`KeychainStoreContract`** encodes what the core relies on. Any process can check five obligations:
+  `readsBackWhatWasStored` (an item never stored is `nil`, deleting none is no error), `keepsItemsApart` (by kind and by
+  account), `replacesOnlyWhatIsThere`, `refusesToReplaceTheUnlockKey` and `isNeverAbsentWhileStoredAgain`. Six more,
+  the `DeviceObligation`s, need a person or a state of the device: `releasesTheUnlockKeyToThePersonAlone`,
+  `keepsTheUnlockKeyOfEachAccount` (stored over, deleted, and apart from another account's: reading it takes a person),
+  `bindsTheUnlockKeyToTheEnrolment`, `refusesReadsWhileLocked`, `keepsNothingWithoutAPasscode` and `staysOnTheDevice`. A
+  run answers each of those, `checked` with a device it can set or `declared`; there is no default. It runs on Linux and
+  macOS against `EmulatedKeychain`, `FakeKeychain` and `InMemoryKeychainStore`, and against `SystemKeychainStore` in the
+  entitled host, reached this way:
+  - `WatchwordTestSupport` is not a product (`Package.swift`) and the Xcode bundles link only products, so the
+    contract's source is **compiled a second time into the bundle**. It and the declaration type it uses
+    (`ContractDeclaration`) are therefore self-contained: `public`, never `package`, importing `WatchwordKit`,
+    `SecureMemory` and `Foundation` (not `Testing`, D2), and naming nothing else of `WatchwordTestSupport`. Their two
+    paths are in `yaml-audit.py`'s `OUTSIDE_SOURCES`, with `test:scripts` cases; slice 5c adds the composition's smoke
+    path (D2). The bundle's own driver, the Swift Testing suite that calls them, lives inside `Apps/`
+    (`Apps/KeychainContractTests/`), where the bundle's other sources may.
   - **Two bundles, not a runtime probe.** `WatchwordKeychainTests` keeps the error mapping, which CI's macOS app leg
-    runs unentitled (`project.yml:301`). A new `WatchwordKeychainContractTests`, hosted by the same app, holds the
-    contract run against `SystemKeychainStore` and is in the signed `WatchwordKeychainTests` scheme only
-    (`app:test-keychain`), never in `Watchword-macOS`. Every test in it requires the entitlement: the suite's
-    initialiser, which Swift Testing runs before each test, does `try #require` on it, so an unentitled run fails every
-    test, in whatever order they run, and none passes or skips. Today's `.enabled(if: keychainRequired)` entitlement
-    check and `.enabled(if: isEntitled)` round trip (`SystemKeychainStoreTests.swift:44`, `:50`) move into it without
-    their conditions, and `WATCHWORD_REQUIRE_KEYCHAIN` is no longer needed to turn a skip into a failure.
-    `InMemoryKeychainStore` (Debug app builds only, `Sources/WatchwordKit/InMemoryPorts.swift:4-8`) cannot be swapped
-    for the emulation, since no production target may link `WatchwordLinuxServices` (checked as `WatchwordTestSupport`
-    is, `assert-no-dependencies.sh`): it runs the contract and declares what it lacks (no biometric binding, no
-    lock state).
-- **What the signed host can check.** Unattended: the round trip, replacement, a missing item reading as `nil`,
-  deleting a missing item, independence per account and per item kind, the prompt ignored for every item but the
-  Local Unlock Key, and, where the Keychain reports them, the attributes it stored. Not unattended, anywhere: a
-  biometric success or cancel, an enrolment change, a locked device, a restore from backup. For
-  `SystemKeychainStore` those obligations are declared in the contract as manual and point at their cases in
-  `docs/manual-tests/`. So the emulation's claims about the real Keychain become checked facts only as far as an
-  unattended signed run reaches, and the rest is written down as such.
+    runs unentitled. `WatchwordKeychainContractTests`, hosted by the same app, holds the contract run against
+    `SystemKeychainStore` and is run by the signed `WatchwordKeychainTests` scheme only (`app:test-keychain`).
+    `Watchword-macOS` names it in its build action, for testing, and not among its test targets: CI's macOS leg
+    (`app:test macos`) compiles it, and no unsigned run reports the contract, as run or as skipped (`test:scripts` holds
+    the spec to this). Every test in it requires the entitlement: the suite's initialiser, which Swift Testing runs
+    before each test, does `try #require` on it, so an unentitled run fails every test, in whatever order they run, and
+    none passes or skips. Beside the contract it holds what is the adapter's alone: an item stored again takes today's
+    accessibility class.
+  - `InMemoryKeychainStore` (Debug app builds only, `Sources/WatchwordKit/InMemoryPorts.swift`) cannot be swapped for
+    the emulation, since no production target may link `WatchwordLinuxServices` (checked as `WatchwordTestSupport` is,
+    `assert-no-dependencies.sh`): it runs the contract, meets `staysOnTheDevice` (it is memory) and
+    `keepsTheUnlockKeyOfEachAccount`, and declares the other four device obligations `unmet`.
+- **What the signed host can check.** Unattended: the first five obligations. Not unattended, anywhere: a biometric
+  success or cancel, an enrolment change, a locked device, a device without a passcode, a restore from backup. For
+  `SystemKeychainStore` those are declared `manual` and point at their cases in `docs/manual-tests/` (`quick-unlock` for
+  the first three, `keychain-and-device-binding` for the rest). So the emulation's claims about the real Keychain become
+  checked facts only as far as an unattended signed run reaches, and the rest is written down as such. The case for a
+  new finger shows the app's answer, which the session gives before it asks the Keychain (`UnlockPolicy`); the one that
+  adds a finger and removes it again leaves the app nothing to refuse by, and shows the Keychain's. On a Mac the key's
+  access control also takes a paired companion (`biometryCurrentSet .or .companion`), which the enrolment does not
+  govern: a limit of F5.3 there (`docs/02-architecture.md` §10), with a case of its own.
+- **`BiometricGateContract`** asks that two answers agree, that an enrolment there is has a name (an empty one would
+  match another empty one) and that a change of it changes the answer. **`DeviceKeyStoreContract`** asks that a device
+  made has the ID its key commits to, one key for one device, signatures that verify under the key held, and that a
+  deletion takes the key named and no other.
 - **No production Linux secret store is written**, and "nothing unlocks on a boolean" holds in the emulation: its
   biometric path releases a key that the session still has to carry through the LUK, AUK and keyset chain.
 
@@ -1405,9 +1428,9 @@ amendment of ADR 0001). The name check is the enforcement.
   - *The four loops that count a name's conflict copies* (`FileSyncTransport`, `CoordinatedFileSyncTransport` twice, the
     in-memory transport). `SyncObjectCopies` states their one rule and each names it. Two compile on a Mac only, inside
     a coordinated read, and a slip in moving them would lose a change quietly.
-  - *Name parsing in the file transports* is how a provider names copies; *the Keychain's replacing in place* is for
-    slice 5b's contract to pin; *the clipboard's 60 seconds* and *the scanner's length bound* are one constant each,
-    handed to the platform.
+  - *Name parsing in the file transports* is how a provider names copies; *the Keychain's replacing in place* is the
+    adapter's to do, and the contract asks for it (`isNeverAbsentWhileStoredAgain`, slice 5b); *the clipboard's 60
+    seconds* and *the scanner's length bound* are one constant each, handed to the platform.
 
 #### D8.5 Thin ports
 
@@ -1535,10 +1558,14 @@ every test must cover twice. **Primitives as ports**: above (D8.2).
 ## Residual risks
 
 - **The Keychain contract cannot run in CI.** CI cannot sign, and the data-protection Keychain needs a signed process
-  with an access-group entitlement. In CI the Keychain adapter's error mapping and query shape are checked, nothing
-  of its behaviour. The contract runs against it only on a developer's Mac, under `app:test-keychain`, and the
-  behaviours that need a person or a device state are manual cases. A regression in `SystemKeychainStore` can reach
-  `main` green.
+  with an access-group entitlement. In CI the Keychain adapter's error mapping and query shape are checked, nothing of
+  its behaviour. The contract runs against it only on a developer's Mac, under `app:test-keychain`, and the behaviours
+  that need a person or a device state are manual cases. A regression in `SystemKeychainStore` can reach `main` green.
+  So can one in what that run does, though not one that stops its bundle compiling: `app:test macos` builds the bundle
+  and does not run it. `test:scripts` reads the rest of what it can: the driver states no condition, the shared sources
+  use no `package` access and import only what the bundle links, and no other scheme runs the bundle.
+- **The emulated Keychain is an assumption where the contract is silent or `manual`.** The assumptions D4 lists,
+  and the six obligations no signed run shows, are believed by every session test that relies on them.
 - **conda-forge is a new supply source**, for a test-only native library: `libsqlite` and its conda dependencies, as
   conda-forge built them, pinned by URL and SHA-256 in `mise.lock`. In CI it runs inside Linux test binaries with the
   checkout's privileges, `contents: read` and no secrets. **In a cloud session the exposure is larger**:
@@ -1688,10 +1715,12 @@ no reason for a compiler conditional (D8.1); check `Analyze (swift)` on each sli
      before creating" an obligation of every store that keeps files, in place of the tests slice 4b added for it; the
      transports' contracts completed (of two writers of one name at once one wins, an object of exactly the limit is
      read, starting a store again takes nothing away); the primitives' conformance suite (D8.2).
-   - **5b. The Keychain.** `EmulatedKeychain` in `WatchwordLinuxServices`; the contracts of `KeychainStore`,
-     `BiometricGate` and `DeviceKeyStore`, with their `contract-runs.txt` entries; `WatchwordKeychainContractTests`
-     running the Keychain contract in the signed scheme (its driver under `Apps/`, its shared sources in
-     `OUTSIDE_SOURCES`), and the `.enabled(if:)` conditions gone.
+   - **5b. The Keychain** (built). `EmulatedKeychain` and its biometric gate over one `EmulatedDevice` in
+     `WatchwordLinuxServices`, with `FakeKeychain` and `FakeBiometricGate` as controls over it; the contracts of
+     `KeychainStore`, `BiometricGate` and `DeviceKeyStore`, with their `contract-runs.txt` entries;
+     `WatchwordKeychainContractTests` running the Keychain contract in the signed scheme, and built by the one CI tests
+     (its driver under `Apps/`, its shared sources in `OUTSIDE_SOURCES`), the `.enabled(if:)` conditions gone, and
+     `app:test-keychain` checking the `keychain-host:` entries.
    - **5c. The composition test.** The composition's package test, its smoke path (also in the signed scheme) and its
      on-disk backup-exclusion check, pointing at slice 4b's iOS manual case for the protection classes (D2).
 

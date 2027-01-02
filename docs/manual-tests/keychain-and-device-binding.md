@@ -2,7 +2,12 @@
 
 `docs/02-architecture.md` §5 and §11. The Secret Key and the quick-unlock key are stored for this device only
 (`ThisDeviceOnly`), so a backup or a transfer to another device must not carry them. `mise run app:test-keychain
---team <ID>` checks the Keychain round trip itself on a Mac; these cases check what a person can see.
+--team <ID>` runs the Keychain's contract on a Mac, as far as a program alone can; these cases check what takes a person
+or a state of the device.
+
+It is the case `mise-tasks/test/contract-runs.txt` names for three obligations of `SystemKeychainStore`:
+`staysOnTheDevice` ("A device restored from a backup"), `keepsNothingWithoutAPasscode` ("Turning the passcode off" and
+"The device passcode is required") and `refusesReadsWhileLocked` ("An item cannot be read while the device is locked").
 
 ### The account survives quitting and reopening the app
 
@@ -63,6 +68,33 @@ Steps:
    note it: the Keychain stored the key without a passcode.
 5. Turn a passcode on, and enter the password and the key again.
 6. **Expected**: the vault opens, with everything that was in it.
+
+### An item cannot be read while the device is locked (iPhone and iPad)
+
+The app locks with the screen, so only the debugger can ask. Use a Debug build started from Xcode, with the device
+connected by cable, and an account made on it.
+
+Steps:
+1. With the device unlocked, pause the app (Debug > Pause), and give the debugger's console these commands. The last
+   asks for the Secret Key, which needs no biometrics, and prints only the status:
+
+   ```
+   expression -l Swift -- import Foundation
+   expression -l Swift -- import Security
+   expression -l Swift -- var $listed: CFTypeRef?
+   expression -l Swift -- SecItemCopyMatching([kSecClass: kSecClassGenericPassword, kSecAttrService: "com.benchside.Watchword", kSecUseDataProtectionKeychain: true, kSecMatchLimit: kSecMatchLimitAll, kSecReturnAttributes: true] as CFDictionary, &$listed)
+   expression -l Swift -- let $account = ($listed as! [[String: Any]]).compactMap { $0["acct"] as? String }.first { $0.hasPrefix("secret-key.") }!
+   expression -l Swift -- var $value: CFTypeRef?
+   expression -l Swift -- SecItemCopyMatching([kSecClass: kSecClassGenericPassword, kSecAttrService: "com.benchside.Watchword", kSecAttrAccount: $account, kSecUseDataProtectionKeychain: true, kSecReturnData: true] as CFDictionary, &$value)
+   ```
+
+2. **Expected**: the last command answers 0.
+3. Leave the app paused, lock the device's screen, and wait a minute. Give the last command again.
+4. **Expected**: it answers -25308 (`errSecInteractionNotAllowed`), which the app reads as "not now". If it answers
+   -25300 (`errSecItemNotFound`), record it: the app would take the item for one that was never stored. If it answers 0,
+   note how long the screen had been locked, and try once more after five minutes.
+5. Unlock the device and give the last command again.
+6. **Expected**: it answers 0.
 
 ### Deleting the app removes the account from the device
 

@@ -366,9 +366,14 @@ OPTION_KEYS = {"bundleIdPrefix", "deploymentTarget", "createIntermediateGroups",
 TARGET_KEYS = {"type", "platform", "templates", "sources", "dependencies", "settings", "info", "entitlements"}
 TARGET_TYPES = {"application", "app-extension", "bundle.ui-testing", "bundle.unit-test"}
 PLATFORMS = {"iOS", "macOS"}
-# The one file compiled from outside Apps/: the Keychain adapter's tests, hosted by an entitled app (project.yml says
-# why). It is Swift under Tests/, which the other tripwires read.
-OUTSIDE_SOURCES = {"../Tests/WatchwordAppleServicesTests/SystemKeychainStoreTests.swift"}
+# The files compiled from outside Apps/: the Keychain adapter's tests and the Keychain contract with the lines it
+# prints, hosted by an entitled app (project.yml says why). Each is Swift under Tests/ or Sources/, which the other
+# tripwires read.
+OUTSIDE_SOURCES = {
+    "../Tests/WatchwordAppleServicesTests/SystemKeychainStoreTests.swift",
+    "../Sources/WatchwordTestSupport/KeychainStoreContract.swift",
+    "../Sources/WatchwordTestSupport/ContractDeclaration.swift",
+}
 # Settings that are the project's alone, with the value each must have. A target may not set them at all, so none can
 # be relaxed for one target; and each must be present, because a setting that is merely absent is off.
 REQUIRED_PROJECT_SETTINGS = {

@@ -5,6 +5,7 @@ import WatchwordAutoFill
 import WatchwordCrypto
 import WatchwordEnvelope
 import WatchwordHygiene
+import WatchwordLinuxServices
 import WatchwordModel
 import WatchwordStore
 import WatchwordTestSupport
@@ -212,7 +213,8 @@ extension AdversarialUnlockTests {
                 ),
             ]
         for (name, appVersion, change, reason) in cases {
-            let (vault, kit) = try await Self.enrolled()
+            // A key that is refused and not gone is a failed attempt, in both processes alike ("foreignDomainState").
+            let (vault, kit) = try await Self.enrolled(.gone)
             await change(vault)
             await vault.keychain.forgetChanges()
             let held = await vault.keychain.snapshot.keys
@@ -226,7 +228,7 @@ extension AdversarialUnlockTests {
             await #expect(throws: VaultError.quickUnlockRefused(reason), "\(name)") {
                 try await vault.relaunched(appVersion: appVersion).session.quickUnlock()
             }
-            #expect(!(await vault.keychain.contains(.quickUnlockKey(accountID: kit.accountID))), "\(name)")
+            #expect(await vault.keychain.hasDeleted(.quickUnlockKey(accountID: kit.accountID)), "\(name)")
         }
     }
 
@@ -250,10 +252,14 @@ extension AdversarialUnlockTests {
 
     /// Threat: someone adds their own face or finger (A3 with the device passcode). The domain state differs between
     /// processes of one device, so the extension cannot compare it and a difference alone refuses nothing there. What
-    /// refuses is the Keychain, which no longer releases the key; the app also refuses by the comparison.
-    @Test("another domain state refuses nothing in the extension; an invalidated key does, and the app compares")
-    func foreignDomainState() async throws {
-        let (vault, _) = try await Self.enrolled()
+    /// refuses is the Keychain, which no longer releases the key to a finger or face, whichever way it says so; the
+    /// extension deletes nothing for it. The app refuses by the comparison, before it asks the Keychain, and destroys
+    /// the key itself. (On a Mac a paired Apple Watch is a second way to the key: docs/02-architecture.md §10.)
+    @Test(
+        "another domain state refuses nothing in the extension; an invalidated key does, and the app compares",
+        arguments: EmulatedDevice.InvalidatedKey.allCases)
+    func foreignDomainState(_ invalidatedKey: EmulatedDevice.InvalidatedKey) async throws {
+        let (vault, kit) = try await Self.enrolled(invalidatedKey)
         let session = vault.autoFillSession(biometrics: .enrolled(domainState: [9, 9, 9]))
         #expect(try await session.status().quickUnlock == .allowed)
         try await session.quickUnlock()
@@ -262,9 +268,22 @@ extension AdversarialUnlockTests {
         await vault.biometrics.set(.enrolled(domainState: [9, 9, 9]))
         let app = vault.relaunched()
         #expect(try await app.session.status().quickUnlock == .requirePassword(.enrolmentChanged))
-        await vault.keychain.invalidateBiometricItems()
-        await #expect(throws: VaultError.quickUnlockRefused(.enrolmentChanged)) { try await session.quickUnlock() }
+        await vault.keychain.forgetChanges()
+        let refusal: VaultError =
+            switch invalidatedKey {
+            case .gone: .quickUnlockRefused(.enrolmentChanged)
+            case .keptAndRefused: .biometricAuthenticationFailed
+            }
+        await #expect(throws: refusal) { try await session.quickUnlock() }
         #expect(try await session.state() == .locked)
+        let state = KeychainItem.quickUnlockState(accountID: kit.accountID)
+        #expect(await vault.keychain.changes == [.replace(state)])
+
+        let prompts = await vault.keychain.biometricPrompts
+        await #expect(throws: VaultError.quickUnlockRefused(.enrolmentChanged)) { try await app.session.quickUnlock() }
+        #expect(await vault.keychain.biometricPrompts == prompts)
+        #expect(await vault.keychain.hasDeleted(.quickUnlockKey(accountID: kit.accountID)))
+        #expect(await vault.keychain.hasDeleted(state))
     }
 
     /// Threat: A3 tries a face in the app and in the extension by turns. The count is one, in the Keychain, counted
@@ -799,20 +818,6 @@ extension AdversarialUnlockTests {
         await vault.keychain.delete(item)
         #expect(try await port.replace(try encoded { _ in }, for: item) == false)
         #expect(!(await vault.keychain.contains(item)))
-    }
-
-    /// The operation the count rests on, in each Keychain that builds here: `SystemKeychainStore`'s is Apple's
-    /// ("Adversarial: Keychain item protection").
-    @Test("a replacement writes over an item that is there and adds none")
-    func replaceNeverAdds() async throws {
-        let item = KeychainItem.quickUnlockState(accountID: UUID())
-        for keychain in [InMemoryKeychainStore(), FakeKeychain()] as [any KeychainStore] {
-            #expect(try await keychain.replace(SecureBytes(copying: [1]), for: item) == false)
-            #expect(try await keychain.read(item, prompt: "") == nil)
-            try await keychain.store(SecureBytes(copying: [1]), for: item)
-            #expect(try await keychain.replace(SecureBytes(copying: [2, 3]), for: item))
-            #expect(try await keychain.read(item, prompt: "")?.unprotectedCopy() == [2, 3])
-        }
     }
 
     /// Threat: as above, for the other two operations: nothing is deleted, and the keys the extension has no use for,

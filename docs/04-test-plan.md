@@ -14,7 +14,7 @@ explicitly, not just its happy path.
 | Multi-client sync and sharing simulations | Swift Testing | as above (short), and nightly (long, randomised; the sync suites on Linux, the rest on macOS, §7) | 2 min / 30 min |
 | Adversarial security suite | Swift Testing, suites named `Adversarial…`, tag `.adversarial` | on Linux a step of its own in the `linux` job, in every CI run; on macOS part of the package job's `mise run test`, in every run whose Mac jobs run (§7) | < 3 min |
 | App UI tests | XCUITest | `xcodebuild test` on macOS and the iOS simulator, in every CI run whose Mac jobs run (§7) | < 15 min |
-| Real Keychain round trip | Swift Testing in an app-hosted unit-test bundle (`WatchwordKeychainTests`) | signed, locally on a Mac (`mise run app:test-keychain --team <ID>`); unentitled in CI, where it skips | < 1 min |
+| The Keychain's contract over the real Keychain | Swift Testing in an app-hosted unit-test bundle (`WatchwordKeychainContractTests`) | signed, locally on a Mac (`mise run app:test-keychain --team <ID>`); CI cannot sign, so it compiles the bundle (`app:test macos`) and does not run it | < 1 min |
 | CloudKit integration | Swift Testing against a development container ("CloudKit transport": the transport contract against the real private database) | a signed host with `WATCHWORD_CLOUDKIT_CONTAINER` set; skipped everywhere else, CI included. The manual `workflow_dispatch` with secrets is not built | < 10 min |
 | Fuzzing of parsers and envelope decoder | libFuzzer via `swift build -sanitize=fuzzer` | nightly | 30 min |
 | Manual QA checklist (AutoFill on device, Credential Exchange) | checklist in `docs/qa/` | before each TestFlight | — |
@@ -25,8 +25,9 @@ that a test target may contain both as long as a single test does not mix their 
 ## 2. Architecture for testability
 
 - **Ports and fakes.** Every effectful dependency is a protocol in the core with an in-memory fake
-  in `WatchwordTestSupport`: `FakeKeychain` (simulates access-control prompts, enrolment change,
-  device-only semantics), `FakeBiometricGate` (scripted success/failure/cancel), `FakeClock`,
+  in `WatchwordTestSupport`: `FakeKeychain` and `FakeBiometricGate` (controls over one `EmulatedDevice` of
+  `WatchwordLinuxServices`, which has the person at the prompt, the enrolment, the lock, the passcode and device-only
+  items, so an enrolment changed for one is changed for the other), `FakeClock`,
   `SeededRandom` (deterministic CSPRNG stand-in for tests only; production uses the OS CSPRNG),
   `FakeHTTPClient` (records every request; scripted or `SimulatedPwnedPasswords` responses), `InMemorySyncTransport` (shared between simulated clients,
   supports partitions, reordering, duplication, and a "malicious server" mode that mutates or
@@ -34,26 +35,26 @@ that a test target may contain both as long as a single test does not mix their 
 - **The real services have test targets of their own** (ADR 0012, D1): `WatchwordCommonServicesTests` and
   `WatchwordLinuxServicesTests` on every platform, `WatchwordAppleServicesTests` on a Mac. The contract suites (record
   store, sync state store, sharing state store, verified contact store, device-local store, sync store marker, sync and
-  band transport) stay with the port in the core and run each implementation there. Every implementation in `Sources/`
-  of a port with a contract is in `mise-tasks/test/contract-runs.txt`, with where its
-  contract runs, what its run declares it cannot meet, or why it is not run; an unfiltered `test` holds the run's
-  output and the sources to the list (§7) [`mise-tasks/test/contract_runs.py`;
-  `Tests/ScriptTests/test_contract_runs.py`; "Contract declarations"]. That a core module depends on no service, and a
-  product on no test support, is held in the manifest [`assert-no-dependencies.sh`;
+  band transport, Keychain, biometric gate, device key store) stay with the port in the core and run each implementation
+  there, but the two Apple ones about the Keychain. Every implementation in `Sources/` of a port with a contract is in
+  `mise-tasks/test/contract-runs.txt`, with where its contract runs, what its run declares it cannot meet, or why it is
+  not run; an unfiltered `test` holds the run's output and the sources to the list (§7)
+  [`mise-tasks/test/contract_runs.py`; `Tests/ScriptTests/test_contract_runs.py`; "Contract declarations"]. That a core
+  module depends on no service, and a product on no test support, is held in the manifest [`assert-no-dependencies.sh`;
   `Tests/ScriptTests/test_dependency_tripwire.py`, `LayerTests`], and in the sources, with what a core module may name
   [`assert-portable-core.sh`; `Tests/ScriptTests/test_portable_core.py`]. **What a store decides is tested twice**
   (`02-architecture.md` §6; ADR 0012, D8.5): on values ("Plan of a store change", "Sync state decisions"), and through
   every store ("Record store contract", "Sync state store contract", "Deletion-recording store"), which shows that it
   asks and writes the answer, in one step: SQLite with two connections writing and, for the records, a third reading as
-  the AutoFill extension does. Each obligation is shown to find a store that is wrong in one way.
-  **Files are asked for before they are created**
-  (`02-architecture.md` §6): over a policy that records, every file and directory each service that takes one creates was
-  named to it first, for the service's purpose (every such port's contract, `asksBeforeCreating`; "Staged files", by its
-  own; the check itself: "File creation audit"), and directories are created with its answer and protected before use
-  ("SQLite record store", "SQLite sync state store", "SQLite sharing store", each `protectsItsFiles`; "Device-local file
-  store"; "Sync store marker"). The Apple policy's table for iPhone and Mac and its backup flags are "Apple file
-  attributes" (*Mac only*); the class on disk is `manual-tests/file-protection.md`. A fake that must be `Sendable` and
-  stay synchronous keeps its state in one `LockedValue` (`SecureMemoryTests`: "Locked value").
+  the AutoFill extension does. Each obligation is shown to find a store that is wrong in one way. **Files are asked for
+  before they are created** (`02-architecture.md` §6): over a policy that records, every file and directory each service
+  that takes one creates was named to it first, for the service's purpose (every such port's contract,
+  `asksBeforeCreating`; "Staged files", by its own; the check itself: "File creation audit"), and directories are
+  created with its answer and protected before use ("SQLite record store", "SQLite sync state store", "SQLite sharing
+  store", each `protectsItsFiles`; "Device-local file store"; "Sync store marker"). The Apple policy's table for iPhone
+  and Mac and its backup flags are "Apple file attributes" (*Mac only*); the class on disk is
+  `manual-tests/file-protection.md`. A fake that must be `Sendable` and stay synchronous keeps its state in one
+  `LockedValue` (`SecureMemoryTests`: "Locked value").
 - **Scenario builders.** `Scenario.household()` yields two simulated users, each with two devices,
   pre-seeded with the PRD scenarios S1–S4, so a test reads like the requirement.
 - **One façade.** UI code calls `VaultSession`; tests call the same API. UI tests pass launch
@@ -110,7 +111,7 @@ that a test target may contain both as long as a single test does not mix their 
 | F4.2 checking a contact (ADR 0010) | `WatchwordSharingTests` "Vault sharing codes" (typed and scanned input parsed exactly, every board message at its one length, the commitment and codes against Python `hashlib`, the whole transcript and both codes against `hashlib` (`transcriptKnownAnswer`, V30), the transcript binding every input and ignoring a re-signed bundle, an honest session, a scan each way, the invitation inside a session); "Fingerprint verification and invitations" (`reservedMethodIsNoPin`: a pin carrying the removed "compared by eye" is no pin). `WatchwordKitTests` "Vault sharing codes through VaultSession" (pins both ways, the invitation through the session joins the vault, a scan each way, a lock ends the session, no board, a malformed number). `WatchwordPresentationTests` "Screen models: sharing" (`inviteBySharingCode`, `memberVerification`, `memberCheckAgainstTheListedKeys` (V24), `screensDoNotShareASession` (V25), `checkTheOwnerThenJoin` (V27), the fallback by full code, and `fallbackShowsOnlyOwnDigits`: the fallback shows this device's own code and none of the directory's, V17), "Screen models: waiting for the other device" (a look every two seconds while the screen waits, none after the step moved on or the wait was cancelled, and no invitation shown to a person who went back while its owner was looked up: one a look found, one kept while they checked its owner, one pasted) and the wording tests. Adversarial: "sharing and membership" (`AdversarialSharingCodeTests.swift`) and "shared vaults through the session" (`AdversarialSharedVaultSharingCodeTests.swift`), §6.4. Fuzz: `sharing-code`. UI: `VaultSharingTests`. Manual: `camera-scanning.md`, `vault-sharing-code.md` |
 | F4.x sharing | Every member writes, nobody else does, and only a removal or departure carries a write cut (which ADR 0011's decision 3 drops later, with its tests). Scenario S3/S4 over `InMemorySyncTransport`; revoke then verify former member cannot decrypt new versions and remaining members can; a former member's client refuses writes (protocol core, milestone 4, `WatchwordSharingTests`: "Membership record format", "Retired read-only role" (value 3 read as a member, its bytes, hash and signature kept, never written), "Sharing formats: known answers", "Membership chain rules", "Membership ledger", "Fingerprint verification and invitations", "Key grants and rotation", and "Shared vault simulation" — two and three members with real keysets over a hostile store: create, invite, verify, accept, write, role change, removal with rotation, leaving, an interrupted rotation, concurrent administrators, deletion; through `VaultSession`s of different accounts over `InMemorySyncTransport`: `WatchwordKitTests` "Shared vaults through VaultSession", S3 and S4 with invitation, verification, a member's edit, removal with rotation; over CloudKit: open) |
 | F4.7 renaming a shared vault | Any member renames it, a former member and a stranger do not, and concurrent renames merge. `WatchwordKitTests` "Shared vaults through VaultSession": `renamingASharedVault`. `WatchwordPresentationTests` "Screen models: sharing": `whoMayRename`. Adversarial: "shared vaults through the session" (`AdversarialSharedVaultRenameTests.swift`), below. The view's control (`VaultsView`): on a Mac only |
-| F5.x unlock | `UnlockPolicy` table tests for every expiry reason; `FakeKeychain` enrolment change invalidates quick unlock; lock zeroises (inspect `SecureBytes`) |
+| F5.x unlock | `UnlockPolicy` table tests for every expiry reason; a change of enrolment on the emulated device, which removes the key or keeps and refuses it, ends quick unlock; lock zeroises (inspect `SecureBytes`) |
 | F5.1 Emergency Kit | `WatchwordKitTests`: "Vault session: account and unlock" (the kit again, with the password, and not while locked); "Adversarial: unlock and quick unlock" ("a quick-unlocked session cannot read the Emergency Kit without the account password", Z86); `WatchwordPresentationTests`: "Screen models: Emergency Kit and revealed secrets" (the password asked for from Settings, the PDF staged in the swept folder and removed after the save and on lock, Z84); "Emergency Kit PDF" (*Mac only*: the page, the QR code, the staged file, never written over, the storage line); "Adversarial: Emergency Kit staging" and, *Mac only*, "…, renderer" (every buffer of the PDF the app owns is zeroed, whoever kept a reference, and when staging fails); "Screen models: the app's screens" (no account while the two passwords typed differ). Manual, on a device: save the kit, cancel once and complete once, and list the container's `tmp/` and `Library/Caches` for a PDF |
 | F5.2 the Secret Key at unlock | `WatchwordPresentationTests`: "Screen models: unlocking" — a store restored without its Keychain asks for the key and opens with the printed key, the setup code or a pasted one; then the password alone, a new device ID, quick unlock, the kit, a save, a sync and the AutoFill extension all work; a mistyped key, another account's and a wrong pair worded apart as far as the session does; a device without a passcode; a damaged stored key; typed text dropped at sleep and after the idle timeout and not for leaving the app, and by a device that sleeps while the unlock runs; the shown key hidden again by every concealment and drop; a password changed elsewhere. "Screen models: the app's screens" — a new account's kit, then the list; an account made while a lock came is locked, says so, and has its kit and a vault for a new item from the first unlock; a kit or list that a lock overtook is not shown; a window's late start, and one that fails; an unlock another one beat leaves the vault to it; a call that fails takes nothing from one still reading, and the last one locks what nobody shows. "Adversarial: account screens" — one failure at every call to the store and the Keychain, on every way in, leaves the vault shown or locked behind a screen that refuses a wrong password, prompts for biometrics and shows no kit, and locks, unlocks and windows between any two calls do the same (Z281; "Screen models: the app's screens" adds a read that never ends: neither a new window nor anything typed shows the vault); a wrong key, another account's and a wrong password give one message and store nothing; a lock during the unlock wins and takes what was typed; the texts do not outlive the unlock, the screen or a lock. `Tests/ScriptTests/test_secret_fields.py` — no plain text field of the apps has a password, a passphrase or the Secret Key anywhere in its call or its modifiers, label and identifier included. XCUITest `SecretKeyEntryTests`; manual: `manual-tests/keychain-and-device-binding.md` |
 | F5.5 auto-lock in the running app (docs/02 §10) | `WatchwordPresentationTests`: "Screen models: auto-lock" — on a clock and a sleep of the test's: a check every 15 seconds, the lock at the first one past the idle timeout and not a second before, its reason told once; typed text gone from a locked app at a check and at sleep, before the session has answered; one set of checks however often they are started, and none once the driver is gone or its sleep fails. The policy itself is `WatchwordKitTests`' ("Auto-lock policy"). *Mac only*: that sleep, the screen lock and the scene changes arrive |
@@ -827,6 +828,7 @@ canonical AAD.
   version change, after password/Secret Key change.
 - A `FakeBiometricGate` that returns success without the Keychain releasing the LUK must not
   unlock (guards against the "boolean bypass").
+- An enrolment changed and changed back leaves no key to release (`enrolmentPutBack`).
 - Background → foreground after the grace period locks; secrets absent from memory.
 
 **Implemented in milestone 2**, each test documenting its threat model:
@@ -858,17 +860,28 @@ canonical AAD.
   device-only, non-synchronisable and in the shared access group; the LUK requires the current
   biometric set with no passcode or any-biometry fallback.
 - These check the query `SystemKeychainStore` sends, because the data-protection Keychain refuses
-  an unsigned process (`errSecMissingEntitlement`). The real store, read, replace and delete
-  (`SystemKeychainStoreTests`) runs in the `WatchwordKeychainTests` bundle, hosted by
-  `WatchwordKeychainHost`, a do-nothing macOS app whose only entitlement is its own
-  `keychain-access-groups` entry, so a free Personal Team can provision it (it cannot provision the
-  main app's App Group or AutoFill entitlements). Run it signed with
-  `mise run app:test-keychain --team <ID>` (or `DEVELOPMENT_TEAM=<ID>`): it passes
-  `-allowProvisioningUpdates` and the team on the command line, never in `Apps/project.yml`, and
-  sets `WATCHWORD_REQUIRE_KEYCHAIN`, so a host signed without its entitlement fails rather than
-  skipping. The `isEntitled` probe deletes its item (and any an earlier run left) and the signed
-  run asserts nothing remains. CI's `app:test macos` runs the same bundle ad hoc signed, where the
-  round trip skips.
+  an unsigned process (`errSecMissingEntitlement`). What the core relies on of a Keychain is
+  `KeychainStoreContract`. Its portable conformers meet it under `swift test` ("Keychain store contract": the emulated
+  Keychain all of it, `InMemoryKeychainStore` with four obligations declared `unmet`), and there each obligation is
+  shown to fail on a Keychain that breaks it. The real one runs it in `WatchwordKeychainContractTests`, hosted by
+  `WatchwordKeychainHost`, a do-nothing macOS app whose only entitlement is its own `keychain-access-groups` entry, so a
+  free Personal Team can provision it (it cannot provision the main app's App Group or AutoFill entitlements). Run it
+  signed with `mise run app:test-keychain --team <ID>` (or `DEVELOPMENT_TEAM=<ID>`): it passes
+  `-allowProvisioningUpdates` and the team on the command line, never in `Apps/project.yml`, and holds the output to the
+  `keychain-host:` lines of `contract-runs.txt`. Every test of the bundle fails in a host signed without its
+  entitlement. The three obligations about the Local Unlock Key are declared `manual`, `quick-unlock.md`'s, and the
+  three about a locked device, a device without a passcode and a restore `keychain-and-device-binding.md`'s. CI's
+  `app:test macos` runs the other bundle of that host, `WatchwordKeychainTests`, which needs no entitlement: the mapping
+  of errors (`SystemKeychainStoreTests`).
+- **The emulated device never does for the session what the session must do itself.** Apple does not say what becomes of
+  an invalidated Local Unlock Key, so `EmulatedDevice` is told (`InvalidatedKey`: gone, or kept and refused), keeps it
+  by default, and the tests that change an enrolment run over both (`expiryReasons`, `invalidatedByOS`,
+  `passwordAfterAChangedEnrolment`, `foreignDomainState`, `extensionUnlock`, `ChangePasswordScreenTests.quickUnlock`).
+  That the session destroyed a key is asserted of its own call (`FakeKeychain.hasDeleted`), never of a device that may
+  have removed it.
+- "LocalAuthentication gate" (*Mac only*) runs `BiometricGateContract` over the real gate wherever `swift test` does, a
+  runner with no biometrics included: two answers agree, and an enrolment that is there has a name.
+  `DeviceKeyStoreContract` ("Device key store contract") holds `KeychainDeviceKeyStore` and the fake to one behaviour.
 - Added by the milestone-2 review (`06-adversarial-review.md` §G): a quick-unlocked session cannot
   restart the password interval; cancels count towards the failure limit; activity after the idle
   timeout locks; a committed password change reports success even if the vault locks; a planted
@@ -922,16 +935,18 @@ canonical AAD.
   fills over real sessions composed as the extension's is. What the targets may be made of, and what their sources may
   name, are script tests (`test_dependency_tripwire.py`, `test_autofill_extension.py`), as is that a release's
   extension names the group and the Keychain group it is signed for (`test_distribute.py`).
-- For a Mac: `SystemKeychainStoreTests.replacedInPlace`, `.protectionRenewed` and `.replaceNeverAdds` need a signed run
-  (`mise run app:test-keychain`); the reader in the first is a task of the same process. "Adversarial: Keychain item
+- For a Mac: that an item stored again is never absent meanwhile and that a replacement never adds are obligations of
+  the Keychain's contract (`isNeverAbsentWhileStoredAgain`, whose reader is a task of the same process, and
+  `replacesOnlyWhatIsThere`), and run over the real Keychain only signed (`mise run app:test-keychain`), as does
+  `SystemKeychainStoreContractTests.protectionRenewed`. "Adversarial: Keychain item
   protection" checks unsigned that only the Local Unlock Key is deleted first, that no other item has an access control
   an update could keep, and what each status of an update or an add leads to (`storingInPlace`, `replacedOrNotThere`).
 - What only a signed device can show: that a reader in another process never finds an item absent while it is
   updated; that the domain state differs between the two processes; that the Keychain's own prompt meets the system's
   biometric lockout; whether an update whose query also matches an attribute of the item is atomic between processes,
   which would let the attempt count be written by compare-and-swap (`02-architecture.md` §10); that a Watch or companion
-  approval works from the extension; and which protection class iOS gives the `-wal` and `-shm` files when the
-  extension's connection makes them.
+  approval works from the extension, and that after a new finger it may release the key there (§10, a limit of F5.3);
+  and which protection class iOS gives the `-wal` and `-shm` files when the extension's connection makes them.
 
 ### 6.3 AutoFill matching (milestone 2/5)
 - Service identifiers with user-info (`https://amazon.com@evil.example/`), ports, trailing dots,
@@ -2613,8 +2628,8 @@ last scheduled or dispatched run of `main` to have passed. Every Sunday a schedu
   and not fewer tests. The same holds for the contract runs (`contract-runs.txt`): each prints a line, and `test` fails
   if a listed one is missing or an unlisted one appears, if the obligations a run declares differ from the list, or if a
   type in `Sources/` or `Apps/` conforms to a port with a contract and has no entry where it compiles. The list names
-  the three tests that need a signed process and may be skipped, one in "CloudKit
-  transport" and two in "System Keychain store", and no other may be. `test:scripts` compares both lists with the suites
+  the one test that needs a signed process and may be skipped, in "CloudKit
+  transport", and no other may be. `test:scripts` compares both lists with the suites
   `Tests/` declares, so a line deleted from either fails there, and `audit:mise-lock` holds "SQLite version" to its
   exact code. On a Mac it then reads, with `otool -L`, that the test bundles load the system's SQLite and no other
   (`mise-tasks/system-sqlite.sh`). A failed test is re-run once, alone, and each test that passed
@@ -2771,8 +2786,10 @@ last scheduled or dispatched run of `main` to have passed. Every Sunday a schedu
   no retry (`app:test --repeat`, or `mac-run.yml`'s `repeat`). A retry can double a failing test's time within the
   leg's limit. The package tests re-run a failed test once too (`package-tests` above). The job no longer skips: a
   missing `Apps/project.yml` fails `app:generate` [`app:test macos`, `app:test ios`]. The macOS scheme includes the app-hosted
-  `WatchwordKeychainTests` bundle, unentitled, so it compiles and its round trip skips; the signed
-  run is local only (`app:test-keychain`, §6.2), because CI has no provisioning profile.
+  `WatchwordKeychainTests` bundle, unentitled. It builds `WatchwordKeychainContractTests` beside it and does not
+  run it: the bundle is in the scheme's build action and not among its test targets, so a change that stops it compiling
+  fails this leg, and the leg's results do not name it. Running it is local only (`app:test-keychain`, §6.2), because CI
+  has no provisioning profile.
 - The Release configuration, a step of two `app-tests` legs: both apps, macOS and the iOS simulator, in the
   configuration nothing else compiles before a release. The task fails on a build error and then if the app bundle or
   its embedded AutoFill extension contains the text of a Debug-only UI-test facility (`--uitest`,

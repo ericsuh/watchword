@@ -15,7 +15,9 @@ public actor InMemoryKeychainStore: KeychainStore {
         items[item] = value.extracting(0..<value.count)
     }
 
-    public func replace(_ value: SecureBytes, for item: KeychainItem) -> Bool {
+    /// The Local Unlock Key is refused, as `SystemKeychainStore` refuses it (`errSecParam`).
+    public func replace(_ value: SecureBytes, for item: KeychainItem) throws -> Bool {
+        if case .quickUnlockKey = item { throw KeychainError.unexpectedStatus(-50) }
         guard items[item] != nil else { return false }
         store(value, for: item)
         return true

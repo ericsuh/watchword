@@ -190,7 +190,8 @@ Requirement IDs are stable and referenced from the test plan.
   via a Keychain item bound to `biometryCurrentSet` (or `.watch`/`.companion` combined with `.or`).
   Quick unlock is disabled automatically when biometric enrolment changes. In the AutoFill extension that
   rests on the Keychain item alone: the system's record of the enrolment cannot be compared between
-  processes, so only the app also compares it (`02-architecture.md` §10).
+  processes, so only the app also compares it. On the Mac the item does not tie a paired Watch to the
+  enrolment, so there a Watch may still unlock the extension until the app has compared (`02-architecture.md` §10).
 - F5.4 Quick unlock expires and the password is required again: after a configurable interval
   (default 14 days), after a configurable number of failed biometric attempts (default 3), after
   the app is updated, and after the Secret Key or password changes. A password changed on this device was entered on

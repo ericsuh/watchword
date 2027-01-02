@@ -3,6 +3,15 @@
 Requirements F5.2 to F5.5 and `docs/02-architecture.md` §5. On a real device the Local Unlock Key is held by the
 Keychain behind the Secure Enclave; none of that exists in the simulator.
 
+It is the case `mise-tasks/test/contract-runs.txt` names for three obligations of `SystemKeychainStore`:
+`releasesTheUnlockKeyToThePersonAlone` ("Face ID or Touch ID unlocks the app", the face or finger not recognised, and
+the prompt cancelled), `keepsTheUnlockKeyOfEachAccount` ("Changing the account password keeps Face ID or Touch ID on,
+with the new key" and "Turning quick unlock off takes effect at once"; that another account's key stays is not shown,
+since the app holds one account) and `bindsTheUnlockKeyToTheEnrolment` ("A finger added and removed again"). It is also
+the case for `LocalAuthenticationGate`'s `followsTheEnrolment` ("Enrolling a new face or finger requires the password
+again"). In that one the app compares the enrolment before it asks the Keychain, so it does not show what the Keychain
+would have said; the finger added and removed again does.
+
 ### Turning quick unlock on asks for the account password
 
 Steps:
@@ -67,6 +76,45 @@ Steps:
 4. **Expected**: Watchword does not unlock with biometrics. It asks for the account password.
 5. Unlock with the account password, lock, and choose "Use biometrics".
 6. **Expected**: biometrics work again.
+
+### A finger added and removed again
+
+The system's record of the enrolment is then, as far as is known, what it was, so the app refuses nothing and what
+answers is the Keychain. Apple does not say what it answers, nor whether the enrolment put back revives the key: the
+tests assume that it does not (`docs/02-architecture.md` §10). **Record which of the three below happened, with the OS
+version.**
+
+Steps:
+1. With quick unlock on, lock Watchword. Use a device with Touch ID. Do not open Watchword until step 3.
+2. In the system Settings, add a fingerprint, and remove that one again.
+3. Open Watchword and choose "Use biometrics", with the finger that was enrolled all along.
+4. **Expected**: one of these.
+   - "Biometric settings changed. Enter your password, then turn quick unlock on again.": the key is gone, or the
+     system's record did not come back to what it was.
+   - "Not recognised. Try again or enter your password.", without the finger having been tried or although it is the
+     right one: the key is there and refused. Choose "Use biometrics" twice more. **Expected**: after that only the
+     account password is offered.
+   - The vault opens: the key was revived. Record it in ADR 0012's guide, D4, where the opposite is assumed.
+5. Unlock with the account password.
+6. **Expected**: the vault opens. After the first answer "Unlock with biometrics" is off in Settings; after the second
+   it is on, and biometrics work at the next lock.
+
+### On a Mac, a Watch after a new finger
+
+A known limit of F5.3 (`docs/02-architecture.md` §10): on a Mac a paired Apple Watch can release the key too, and
+nothing ties it to the enrolment. The app compares the enrolment before it asks; the AutoFill extension cannot. Needs a
+Mac with Touch ID and an Apple Watch set up to approve, and Watchword turned on for AutoFill.
+
+Steps:
+1. With quick unlock on, lock Watchword. In System Settings add a fingerprint. Do not open Watchword.
+2. In Safari, ask Watchword to fill a password, and approve on the Watch, not with a finger.
+3. Record the macOS version and whether it fills. It may: that is the limit. If it refuses, record that, and the
+   message.
+4. Ask again and use the new finger. **Expected**: it does not unlock.
+5. Open Watchword and choose "Use biometrics". **Expected**: it asks for the account password without asking the Watch
+   or a finger.
+6. Ask Safari for a password again, and approve on the Watch if you are asked. **Expected**: only the account password
+   opens the extension now.
 
 ### Changing the account password keeps Face ID or Touch ID on, with the new key
 

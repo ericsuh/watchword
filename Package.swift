@@ -125,12 +125,12 @@ let package = Package(
         ),
 
         // The services a Linux build uses where neither the core's in-memory ones nor WatchwordCommonServices apply
-        // (ADR 0012, D1): the file-attribute policy of a platform that has no attributes to set, and hygiene's
-        // `HTTPTransport` over corelibs' URLSession. For test targets only: never a product, and no production target
-        // may depend on it.
+        // (ADR 0012, D1): the file-attribute policy of a platform that has no attributes to set, hygiene's
+        // `HTTPTransport` over corelibs' URLSession, and the emulated Keychain (D4). For test targets only: never a
+        // product, and no production target may depend on it.
         .target(
             name: "WatchwordLinuxServices",
-            dependencies: ["WatchwordCommonServices", "WatchwordHygiene", "SecureMemory"]
+            dependencies: ["WatchwordCommonServices", "WatchwordKit", "WatchwordHygiene", "SecureMemory"]
         ),
 
         // The portable core of the credential provider extension: every decision and every byte it returns, behind a
@@ -167,7 +167,7 @@ let package = Package(
             dependencies: [
                 "WatchwordKit", "WatchwordModel", "WatchwordStore", "WatchwordSync", "WatchwordEnvelope",
                 "WatchwordAutoFill", "WatchwordMatching", "WatchwordHygiene", "SecureMemory", "WatchwordCrypto",
-                "WatchwordSharing", "WatchwordPresentation",
+                "WatchwordSharing", "WatchwordPresentation", "WatchwordLinuxServices",
             ]
         ),
 

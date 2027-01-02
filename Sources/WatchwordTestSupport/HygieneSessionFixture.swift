@@ -30,7 +30,7 @@ public struct HygieneSessionFixture: Sendable {
         breached: [String: UInt32] = ["password": 3_861_493, "123456": 37_359_195],
         store: any RecordStore = InMemoryRecordStore(), keychain: FakeKeychain = FakeKeychain(),
         clock: FakeClock = FakeClock(), http: FakeHTTPClient? = nil, local: InMemoryDeviceLocalStore? = nil,
-        biometrics: FakeBiometricGate = FakeBiometricGate(), seed: UInt64 = 31, scanPolicy: ScanPolicy = .standard,
+        biometrics: FakeBiometricGate? = nil, seed: UInt64 = 31, scanPolicy: ScanPolicy = .standard,
         autoLock: AutoLockSettings = .neverIdle, localStore: (any DeviceLocalStore)? = nil
     ) async {
         let suppliedHTTP = http
@@ -40,6 +40,8 @@ public struct HygieneSessionFixture: Sendable {
             await http.respond { simulated.reply(to: $0) }
         }
         let local = local ?? InMemoryDeviceLocalStore()
+        let biometrics = biometrics ?? FakeBiometricGate(on: keychain)
+        precondition(biometrics.device === keychain.device, "a gate and a Keychain of two devices")
         self.store = store
         self.keychain = keychain
         self.clock = clock
