@@ -99,6 +99,7 @@ public actor FakeKeychain: KeychainStore {
     private var readHook: (@Sendable (KeychainItem) async -> Void)?
     private var releaseHook: (@Sendable () async -> Void)?
     private var storeHook: (@Sendable (KeychainItem) async -> Void)?
+    private var deleteHook: (@Sendable (KeychainItem) async -> Void)?
     private var refusedWhileLocked: Set<KeychainItem> = []
     private var refusedStores: Set<KeychainItem> = []
     private var heldPrompts: [AsyncStream<Void>.Continuation] = []
@@ -163,7 +164,8 @@ public actor FakeKeychain: KeychainStore {
         return released
     }
 
-    public func delete(_ item: KeychainItem) {
+    public func delete(_ item: KeychainItem) async {
+        if let deleteHook { await deleteHook(item) }
         changes.append(.delete(item))
         keychain.delete(item)
     }
@@ -220,6 +222,11 @@ public actor FakeKeychain: KeychainStore {
     /// As `onRead`, at the start of every `store` and `replace`, before the item is written or looked for.
     public func onStore(_ hook: (@Sendable (KeychainItem) async -> Void)?) {
         storeHook = hook
+    }
+
+    /// As `onRead`, at the start of every `delete`, before the item goes.
+    public func onDelete(_ hook: (@Sendable (KeychainItem) async -> Void)?) {
+        deleteHook = hook
     }
 
     /// Returns once `count` prompts have gone up that will never end.

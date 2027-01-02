@@ -116,6 +116,21 @@ Steps:
 6. Ask Safari for a password again, and approve on the Watch if you are asked. **Expected**: only the account password
    opens the extension now.
 
+### On a Mac without Touch ID, or with macOS 14, biometric unlock is off or holds
+
+What names the enrolment there is the paired Watch alone, or one value of the system's that Apple does not promise
+(`docs/02-architecture.md` §10). Needs a Mac with an Apple Watch set up to approve, and no finger enrolled; or any Mac
+with macOS 14.
+
+Steps:
+1. Unlock with the account password and turn on "Unlock with biometrics" in Settings.
+2. **Expected**: it is on; or "Biometric unlock is not available on this device." and it stays off. Record which, with
+   the macOS version and whether a finger or a Watch is enrolled. Where it is off, stop here.
+3. Lock Watchword and unlock it with the account password. **Expected**: it is still on in Settings.
+4. Take the Watch out of reach (or turn on its flight mode), wait a minute, and do step 3 again. Record whether it is
+   still on: the system may count only the Watches it can reach.
+5. Enrol a finger (a first one, or another) and do step 3 again. **Expected**: it is off in Settings.
+
 ### Changing the account password keeps Face ID or Touch ID on, with the new key
 
 Steps:

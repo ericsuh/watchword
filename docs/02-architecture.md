@@ -4420,6 +4420,54 @@ As built in milestone 2 (`WatchwordKit.VaultSession`):
   item that is gone is a changed enrolment, and quick unlock is off; one that is refused is a failed attempt, the
   third destroys the LUK, and the password, which opens the vault at any time, sets quick unlock up again under a new
   one. So of an enrolment changed and put back the screen may say "Not recognised" up to three times.
+- **One enrolment from the comparison to the stored key** (F5.3). Quick unlock is set up again without the person's say
+  only for the enrolment it was set up under; the key that is stored is bound to that same enrolment; and an enrolment
+  that cannot be named is never taken for the same. The Keychain binds the LUK to whoever is enrolled when it is stored,
+  which is after the app compared. So setting up (`enrolQuickUnlock`: turned on in Settings, or again after a password
+  unlock, a password change or one followed) records the domain state that was compared, never one read later, and asks
+  the gate again once the key is stored and *before* the state is. On any other answer, or none, it deletes both, and
+  quick unlock is off; turning it on says so (`enrolmentChanged`, or `biometryUnavailable`). The order is for the
+  extension, which compares nothing: only a key and a state that names it open anything, so whatever a kill leaves
+  before the last write (the new key beside the old state, or alone) opens for nobody. A finger added after the second
+  answer invalidates the key like any later one. One added and removed again between two answers is not seen where the
+  system's hash returns to what it was: the fingers are then those quick unlock was set up under, and the key,
+  invalidated on the way, is refused as in the bullet above.
+- **Taken away while it is set up again, it stays off.** A setting up that starts from a recorded state only *replaces*
+  it: with quick unlock turned off, or the account erased, meanwhile there is none, and the key just stored is deleted.
+  So that no order of the deletes and the stores leaves anything, a key is deleted after the state too (turning off
+  deletes key, state, key; an erasure the state, then the key): either the state was replaced before it went, and the
+  key was stored before that last delete, or it is found gone and the setting up deletes its key. A new key that alone
+  goes before its state is stored (the device took it, or a quick unlock refused meanwhile destroyed it) is not
+  noticed, since looking would prompt: nothing opens, and the next use turns quick unlock off. Turning it on
+  while a setting up again is at its second question or its state's write can end like that too, with the key of one
+  and the state of the other.
+- **Turned on, it is for the account that was there.** Turning quick unlock on adds a state, so what takes it away in
+  the moments that needs is not seen by a missing one. An account erased then (F10.3) leaves nothing of it, and
+  turning on fails (`noAccount`): the session counts its erasures, each before its first Keychain delete, and where
+  one was counted once the state is stored, turning on deletes key and state itself; where none was, every delete is
+  still to come. It asks the count and not the account, for the same account may have been enrolled here again by
+  then, where nobody turned quick unlock on. (Quick unlock turned on for that one too, before the first call has ended,
+  can lose its items to this, and is then off.) Turned *off* in those moments, quick unlock can end on, or with a state
+  and no key, which Settings shows as on and the next use turns off. Left like that: the account is there, and it is
+  two requests of the person's at once.
+- **Open: an erasure stopped before its Keychain deletes** (F10.3). If the app is killed once the account's rows are
+  gone and before its Keychain items are, whether or not quick unlock was being turned on, or the Keychain refuses a
+  delete (which `accountCleanupIncomplete` reports), key and state can stay, and open that account for the same
+  enrolment if it is enrolled here again. Nothing runs that erasure again. To be closed before a screen offers to
+  delete an account: enrolling deletes the account's quick-unlock state and key before it makes the account.
+- **What names an enrolment** (`BiometricEnrolment.named(by:)`, pure; the adapter only reads `LAContext`). On iOS 18 it
+  is the hash of the biometrics, on macOS 15 that and the hash of the paired companions, each taken by itself. Apple
+  documents a missing one as none of that kind
+  ([biometrics](https://developer.apple.com/documentation/localauthentication/ladomainstatebiometry/statehash),
+  [companions](https://developer.apple.com/documentation/localauthentication/ladomainstatecompanion/statehash)), so a
+  Mac with only a companion is named by the companion's alone, and a first finger there is a change. Before those
+  systems it is the one
+  [`evaluatedPolicyDomainState`](https://developer.apple.com/documentation/localauthentication/lacontext/evaluatedpolicydomainstate),
+  which Apple promises for a biometric policy and does not mention for biometrics-or-Watch, the one macOS 14 is asked.
+  With nothing named, or a part that is there and empty, the gate answers `unavailable`: two such would compare as
+  equal. On a Mac where that is so quick unlock cannot be turned on, and where an older build had turned it on the next
+  use refuses and the next password turns it off. The bytes of an enrolment that has a name are joined as they always
+  were, so nobody else has to turn it on again.
 - **The limit of that on the Mac.** There the access control is `biometryCurrentSet` *or* a paired companion device
   (`companion`: an Apple Watch; Apple's
   [`LACompanionType`](https://developer.apple.com/documentation/localauthentication/lacompaniontype) also names a Mac
@@ -4427,17 +4475,16 @@ As built in milestone 2 (`WatchwordKit.VaultSession`):
   compares first has changed. The extension compares nothing, so after a finger is added a companion's approval may
   still release the LUK to it, until the app next compares (a quick unlock or a password unlock there) and destroys
   it. What that leaves open is an approval by a companion, not by the new finger. Three things are not known: whether
-  a companion paired *after* the LUK was stored can release it too; whether macOS 14, where the domain state is the
-  one of the biometrics-or-Watch policy, gives one at all (two that are missing compare as equal); and what happens
-  in practice, since nobody has tried it (`docs/manual-tests/quick-unlock.md`, "On a Mac, a Watch after a new
-  finger").
+  a companion paired *after* the LUK was stored can release it too; whether macOS 14 gives a domain state for the
+  biometrics-or-Watch policy at all (if not, quick unlock is not available there); and what happens in practice, since
+  nobody has tried it (`docs/manual-tests/quick-unlock.md`, "On a Mac, a Watch after a new finger").
 - **The state written back is the enrolment's that is there.** A prompt can be up for minutes while the
   other process enrols again. The state is read with nothing awaited between it and the count written
   before the prompt, and read again after the keyset opened: the count is reset only in a state of the
   same enrolment (`unlockKeyID`), and nothing is written where there is another. Both writes go through
   `KeychainStore.replace`, which changes an item that is there and never adds one: with the state gone (quick
   unlock turned off, or the account erased, in between) the count before the prompt is refused (`notEnabled`)
-  and no prompt shown, and the reset writes nothing. Only enrolling adds a state.
+  and no prompt shown, and the reset writes nothing. Only turning quick unlock on adds a state.
 - **The limit is not exact between processes.** Between such a read and its write there is no compare-and-swap.
   A process held there overwrites every count made meanwhile, one that had reached the limit included, so more
   prompts than `maximumFailedAttempts` can be shown; and an enrolment that lands there leaves a key and a state

@@ -879,6 +879,22 @@ canonical AAD.
   `passwordAfterAChangedEnrolment`, `foreignDomainState`, `extensionUnlock`, `ChangePasswordScreenTests.quickUnlock`).
   That the session destroyed a key is asserted of its own call (`FakeKeychain.hasDeleted`), never of a device that may
   have removed it.
+- One enrolment from the comparison to the stored key (`AdversarialQuickUnlockEnrolmentTests.swift`, same suite):
+  `enrolmentChangesWhileSettingUp` adds a finger, or takes biometrics away, at each step of setting quick unlock up
+  (the question, the key's store, the second question, the state's store), for turning it on, a password unlock and a
+  password change, over both answers to an invalidated key. At every later step, as where the app is killed there, and
+  afterwards, the extension and then the app are asked to open for the new finger, and neither does.
+  `enrolmentChangesWhileAChangeIsFollowed` does it while another device's password change is followed, and
+  `lockWhileAskingAgain` with a lock at the second question. `enrolmentWithoutAName` holds both to an enrolment the
+  system does not name, with a state an older build recorded empty; "Quick-unlock policy" has the tables
+  (`namelessEnrolments`, and `namedByItsParts` for what each system passes on: a Mac with only a companion, macOS 14).
+  `takenAwayWhileSettingUp` turns quick unlock off, or erases the account, while a password unlock sets it up again, in
+  every order of the deletes and the stores: nothing is left. `keyGoneBeforeItsState` takes the key alone.
+  `erasedWhileTurnedOn` erases the account while quick unlock is turned on, in every order of the deletes and the
+  stores, and enrols the same account again afterwards; `enrolledAgainWhileTurnedOn` does so before turning on has
+  ended, and `erasedOnceTurnedOn` begins the erasure before its end and lets it go on after: nothing is left, and
+  quick unlock is off for the account enrolled again.
+  A delete that the Keychain refuses is not among them: the fakes' never fails.
 - "LocalAuthentication gate" (*Mac only*) runs `BiometricGateContract` over the real gate wherever `swift test` does, a
   runner with no biometrics included: two answers agree, and an enrolment that is there has a name.
   `DeviceKeyStoreContract` ("Device key store contract") holds `KeychainDeviceKeyStore` and the fake to one behaviour.
@@ -941,6 +957,8 @@ canonical AAD.
   `SystemKeychainStoreContractTests.protectionRenewed`. "Adversarial: Keychain item
   protection" checks unsigned that only the Local Unlock Key is deleted first, that no other item has an access control
   an update could keep, and what each status of an update or an add leads to (`storingInPlace`, `replacedOrNotThere`).
+- What only a Mac can show: whether macOS 14 names an enrolment for the biometrics-or-Watch policy, and whether the
+  companions' hash stays the same while a paired Watch is out of reach (`docs/manual-tests/quick-unlock.md`).
 - What only a signed device can show: that a reader in another process never finds an item absent while it is
   updated; that the domain state differs between the two processes; that the Keychain's own prompt meets the system's
   biometric lockout; whether an update whose query also matches an attribute of the item is atomic between processes,

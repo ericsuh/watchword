@@ -91,6 +91,50 @@ struct UnlockPolicyTests {
         #expect(decision == .requirePassword(reason))
     }
 
+    /// Two enrolments that are both nameless would compare as one (F5.3). The extension compares nothing, so what an
+    /// older build recorded says nothing to it.
+    @Test("an enrolment without a name is none, and a state that recorded none equals no enrolment")
+    func namelessEnrolments() {
+        var nameless = Self.state()
+        nameless.biometricDomainState = Data()
+        let empty = BiometricEnrolment.enrolled(domainState: [])
+        #expect(Self.decide(state: nameless) == .requirePassword(.enrolmentChanged))
+        #expect(Self.decide(state: nameless, role: .autoFillExtension) == .allowed)
+        for role in [SessionRole.app, .autoFillExtension] {
+            for state in [nameless, Self.state()] {
+                let decision = Self.decide(state: state, enrolment: empty, role: role)
+                #expect(decision == .requirePassword(.biometryUnavailable))
+            }
+        }
+    }
+
+    /// What `LocalAuthenticationGate` passes on, system by system, and what it comes to: the decision of an adapter no
+    /// Linux build compiles (docs/02-architecture.md §10). Bytes that are there are joined as every build so far has.
+    @Test("what the system says of the biometrics and of the companions is one enrolment, or none to compare")
+    func namedByItsParts() {
+        let finger = Data([1, 2])
+        let watch = Data([3])
+        let cases: [(String, [Data?], BiometricEnrolment)] = [
+            ("iOS", [finger], .enrolled(domainState: [1, 2])),
+            ("iOS, nothing enrolled", [nil], .unavailable),
+            ("iOS, no name", [Data()], .unavailable),
+            ("Mac, a finger and a Watch", [finger, watch], .enrolled(domainState: [1, 2, 3])),
+            ("Mac, a finger alone", [finger, nil], .enrolled(domainState: [1, 2])),
+            ("Mac, a Watch alone", [nil, watch], .enrolled(domainState: [3])),
+            ("Mac, neither", [nil, nil], .unavailable),
+            ("Mac, a finger without a name beside a Watch", [Data(), watch], .unavailable),
+            ("Mac, a Watch without a name beside a finger", [finger, Data()], .unavailable),
+            ("macOS 14, its one state", [finger], .enrolled(domainState: [1, 2])),
+            ("macOS 14, none given", [nil], .unavailable),
+            ("no part at all", [], .unavailable),
+        ]
+        for (name, parts, enrolment) in cases {
+            #expect(BiometricEnrolment.named(by: parts) == enrolment, "\(name)")
+        }
+        let both = BiometricEnrolment.named(by: [finger, watch])
+        #expect(BiometricEnrolment.named(by: [nil, watch]) != both, "a first finger is a change")
+    }
+
     /// The order of a dictionary's keys changes from one run of the process to the next, and a store that compares what
     /// it holds must not see another state in it.
     @Test("a state is stored as the same bytes each time, its keys in order, and read back from them")
