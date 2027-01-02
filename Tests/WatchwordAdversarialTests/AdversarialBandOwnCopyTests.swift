@@ -61,7 +61,7 @@ extension AdversarialBandSyncTests {
         #expect(try await a.item(s).title.hasPrefix("SSSS"))
         let healed = try await engine.sync()
         #expect(healed.fetched == 1)
-        #expect(healed.bandsWritten == [5] && healed.ownBandsTooLarge.isEmpty)
+        #expect(healed.bandsSettled == [5] && healed.ownBandsTooLarge.isEmpty)
         #expect(try await a.item(s).title == "short")
     }
 
@@ -90,7 +90,7 @@ extension AdversarialBandSyncTests {
         try await Self.restore(a, to: backup)
         let healed = try await engine.sync()
         #expect(healed.fetched == 1)
-        #expect(healed.bandsWritten == [5] && healed.ownBandsTooLarge.isEmpty)
+        #expect(healed.bandsSettled == [5] && healed.ownBandsTooLarge.isEmpty)
         #expect(try await a.item(s).title == "short")
     }
 
@@ -114,9 +114,9 @@ extension AdversarialBandSyncTests {
         try await a.edit(s) { $0.title = String(repeating: "S", count: 40 << 10) }
         #expect(try await engine.sync().ownBandsTooLarge.map(\.index) == [5])
         let second = await household.device(a.deviceID)
-        try await second.pull()
+        try await household.pullAsItself(second)
         try await second.delete(r)
-        #expect(try await second.sync().bandsWritten.contains(5))
+        #expect(try await household.syncAsItself(second, of: a).bandsWritten.contains(5))
         let report = try await engine.publish()
         #expect(report.fetched == 1)
         #expect(report.bandsWritten == [5] && report.ownBandsTooLarge.isEmpty)

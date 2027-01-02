@@ -227,12 +227,13 @@ actor SignHookDeviceKeys: DeviceKeyStore {
         try await base.publicKey(accountID: accountID, deviceID: deviceID)
     }
     func sign(_ prepared: [UInt8], accountID: UUID, deviceID: UUID) async throws -> [UInt8] {
+        let signature = try await base.sign(prepared, accountID: accountID, deviceID: deviceID)
         if let hook {
             self.hook = nil
             await hook.run()
             if let error = hook.error { throw error }
         }
-        return try await base.sign(prepared, accountID: accountID, deviceID: deviceID)
+        return signature
     }
     func delete(accountID: UUID) async throws { await base.delete(accountID: accountID) }
     func delete(accountID: UUID, deviceID: UUID) async throws {
@@ -281,15 +282,14 @@ struct UnreadMarkers {
     var keyring: VaultBandKeyring { VaultBandKeyring(session: vault.session) }
 
     /// Every keyed operation of the band keyring on the Work vault, by name.
-    func operations() -> [(String, @Sendable () async throws -> Void)] {
-        let keyring = keyring
+    func operations(of bound: (any BandKeyring)? = nil) -> [(String, @Sendable () async throws -> Void)] {
+        let keyring: any BandKeyring = bound ?? self.keyring
         let location = BandLocation(vaultID: work, device: deviceID, index: 0)
         let context = location.envelopeContext(keyID: workKey, bandCount: 32, counter: 1)
         let message = BandObject.signedMessage(name: location.name, envelope: [1, 2, 3])
-        let (work, workKey, deviceID) = (work, workKey, deviceID)
+        let (work, deviceID) = (work, deviceID)
         return [
             ("currentKeyID", { _ = try await keyring.currentKeyID(vaultID: work) }),
-            ("bandDigest", { _ = try await keyring.bandDigest(of: UUID(), vaultID: work, keyID: workKey) }),
             ("sealBand", { _ = try await keyring.sealBand([1, 2, 3], context: context) }),
             ("openBand", { _ = try await keyring.openBand([1, 2, 3], context: context) }),
             ("signBand", { _ = try await keyring.signBand(message, author: deviceID) }),
@@ -353,9 +353,6 @@ struct VaultBandKeyringTests {
             let refusal = name == workKey ? SyncKeyringError.authenticationFailed : .unknownKey(name)
             await #expect(throws: refusal) {
                 try await pair.keyringA.openBand(forged, context: other)
-            }
-            await #expect(throws: refusal) {
-                try await pair.keyringA.bandDigest(of: UUID(), vaultID: pair.vaultID, keyID: name)
             }
             await #expect(throws: SyncKeyringError.unknownKey(name)) {
                 try await pair.keyringA.sealBand([1], context: other)
@@ -440,7 +437,7 @@ struct VaultBandKeyringTests {
         let keyID = try await pair.keyringB.currentKeyID(vaultID: pair.vaultID)
         let location = pair.location(BandKeyringPair.deviceB, index: 31)
         let context = location.envelopeContext(keyID: keyID, bandCount: 32, counter: .max)
-        let limit = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]).maximumBandLength
+        let limit = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersions]).maximumBandLength
         // The engine's bound from its parts, not through the engine.
         let overhead =
             BandObject.containerLength + BandObject.maximumSignatureLength + EnvelopeHeader.fixedPrefixLength
@@ -489,19 +486,18 @@ struct VaultBandKeyringTests {
         #expect(VaultSession.bandLocation(signedIn: name) == nil, "no terminating zero byte")
     }
 
-    @Test("a revoked device's band signature is refused, and it is neither trusted nor listed")
+    @Test("a revoked device's band signature is refused, and it does not count")
     func revokedAuthor() async throws {
         let pair = try await BandKeyringPair.make()
         let band = try await pair.bandOfB()
-        #expect(try await pair.keyringA.trustedAuthors(vaultID: pair.vaultID).contains(BandKeyringPair.deviceB))
+        #expect(try await pair.keyringA.trustedAuthors(vaultID: pair.vaultID).devices[BandKeyringPair.deviceB] != nil)
         try await pair.a.session.revokeDevice(
             BandKeyringPair.deviceB, password: .keepPassword(current: TestVault.password))
         await #expect(throws: SyncKeyringError.untrustedAuthor(BandKeyringPair.deviceB)) {
             try await pair.keyringA.verifyBand(
                 band.signature, over: band.message, author: BandKeyringPair.deviceB, vaultID: pair.vaultID)
         }
-        #expect(!(try await pair.keyringA.trustedAuthors(vaultID: pair.vaultID).contains(BandKeyringPair.deviceB)))
-        #expect(try await pair.keyringA.retiredAuthors(vaultID: pair.vaultID) == [BandKeyringPair.deviceB])
+        #expect(try await pair.keyringA.trustedAuthors(vaultID: pair.vaultID).devices[BandKeyringPair.deviceB] == nil)
     }
 
     @Test("every keyed operation of a locked session is refused as locked")
@@ -511,9 +507,6 @@ struct VaultBandKeyringTests {
         await pair.b.session.lock()
         let keyring = pair.keyringB
         await #expect(throws: SyncKeyringError.locked) { try await keyring.currentKeyID(vaultID: pair.vaultID) }
-        await #expect(throws: SyncKeyringError.locked) {
-            try await keyring.bandDigest(of: UUID(), vaultID: pair.vaultID, keyID: band.context.keyID)
-        }
         await #expect(throws: SyncKeyringError.locked) { try await keyring.sealBand([1], context: band.context) }
         await #expect(throws: SyncKeyringError.locked) {
             try await keyring.openBand(band.envelope, context: band.context)
@@ -530,7 +523,7 @@ struct VaultBandKeyringTests {
         await pair.a.session.lock()
         try await pair.keyringA.verifyBand(
             band.signature, over: band.message, author: BandKeyringPair.deviceB, vaultID: pair.vaultID)
-        #expect(try await pair.keyringA.trustedAuthors(vaultID: pair.vaultID).contains(BandKeyringPair.deviceB))
+        #expect(try await pair.keyringA.trustedAuthors(vaultID: pair.vaultID).devices[BandKeyringPair.deviceB] != nil)
 
         let accountID = try #require(await pair.a.store.loadAccount()?.accountID)
         await pair.a.keychain.delete(.accountSigningKey(accountID: accountID))
@@ -543,9 +536,6 @@ struct VaultBandKeyringTests {
         let lapsed = VaultBandKeyring(session: relaunched.session)
         await #expect(throws: VaultError.deviceRegistryUnavailable) {
             try await lapsed.trustedAuthors(vaultID: pair.vaultID)
-        }
-        await #expect(throws: VaultError.deviceRegistryUnavailable) {
-            try await lapsed.retiredAuthors(vaultID: pair.vaultID)
         }
         await #expect(throws: VaultError.deviceRegistryUnavailable) {
             try await lapsed.verificationEpoch(vaultID: pair.vaultID)
@@ -631,25 +621,6 @@ struct VaultBandKeyringTests {
         try await verifier.verifyBand(signature, over: message, author: deviceID, vaultID: vaultID)
     }
 
-    /// The digest's known answers are pinned in `BandKeysTests` against Python; this checks the session hands the
-    /// vault key it names to that function, and that both devices of the account assign a record to the same band.
-    @Test("both devices compute the same band digest, the one BandKeys gives for the vault key named")
-    func digestAgreement() async throws {
-        let pair = try await BandKeyringPair.make()
-        let keyID = try await pair.keyringA.currentKeyID(vaultID: pair.vaultID)
-        #expect(try await pair.keyringB.currentKeyID(vaultID: pair.vaultID) == keyID)
-        let vaultKey = try #require(await pair.a.session.keys?.vaultKeys[keyID])
-        for recordID in [UUID(), UUID(), UUID(uuidString: "00000000-0000-0000-0000-000000000000")!] {
-            let digest = try await pair.keyringA.bandDigest(of: recordID, vaultID: pair.vaultID, keyID: keyID)
-            #expect(try await pair.keyringB.bandDigest(of: recordID, vaultID: pair.vaultID, keyID: keyID) == digest)
-            #expect(digest == BandKeys.digest(of: recordID, vaultKey: vaultKey))
-        }
-        let unknown = UUID()
-        await #expect(throws: SyncKeyringError.unknownKey(unknown)) {
-            try await pair.keyringA.bandDigest(of: UUID(), vaultID: pair.vaultID, keyID: unknown)
-        }
-    }
-
     @Test("the verification epoch is the same locked and unlocked, and moves when a device is added or revoked")
     func verificationEpoch() async throws {
         let pair = try await BandKeyringPair.make()
@@ -667,7 +638,7 @@ struct VaultBandKeyringTests {
         try await c.session.unlock(password: TestVault.password)
         try await c.session.sync()
         try await pair.a.session.sync()
-        #expect(try await pair.keyringA.trustedAuthors(vaultID: pair.vaultID).contains(BandKeyringPair.deviceC))
+        #expect(try await pair.keyringA.trustedAuthors(vaultID: pair.vaultID).devices[BandKeyringPair.deviceC] != nil)
         let added = try await pair.keyringA.verificationEpoch(vaultID: pair.vaultID)
         #expect(added != first)
         try await pair.a.session.revokeDevice(
@@ -698,7 +669,7 @@ struct VaultBandKeyringTests {
     /// the session (§7.6): the keys are read again after it, and the operation throws `locked`.
     @Test("a lock that lands while a keyed operation waits on the store wins: the operation throws locked")
     func lockDuringOperation() async throws {
-        for index in 0..<5 {
+        for index in 0..<4 {
             let fixture = try await UnreadMarkers.make()
             let (name, operation) = fixture.operations()[index]
             let session = fixture.vault.session
@@ -779,7 +750,7 @@ struct VaultBandKeyringTests {
     /// r3 only `trustedKeyUnavailable` read the keys again. The threat is none: a lock racing a sync, reported wrongly.
     @Test("a lock that lands during the shared-vault check wins over the check's own refusal: locked")
     func lockDuringSharingCheckThatRefuses() async throws {
-        for index in 0..<5 {
+        for index in 0..<4 {
             let state = InMemorySharingStateStore()
             let fixture = try await UnreadMarkers.make(sharing: state, loadingState: false)
             let session = fixture.vault.session
@@ -834,6 +805,101 @@ struct VaultBandKeyringTests {
         try await keyring.verifyBand(signature, over: message, author: deviceID, vaultID: vaultID)
     }
 
+    /// A band is signed as one device ID, which is asked before the signature and again after it (§7.11, rule 7): this
+    /// installation may be given another ID while its key signs, with no lock. What the old ID's key then answered is
+    /// not handed out, or a band would be written that no device will ever write again.
+    @Test("a registration that lands while signBand waits on the device key: the old ID's signature is not handed out")
+    func registrationDuringDeviceSignature() async throws {
+        let deviceKeys = SignHookDeviceKeys()
+        let vault = TestVault(deviceKeys: deviceKeys)
+        try await vault.createAccount()
+        let session = vault.session
+        let vaultID = try #require(await session.personalVaultID)
+        let before = try #require(await session.account?.deviceID)
+        let epoch = await session.lockEpoch
+        let keyring = await VaultBandKeyring(session: session).bound()
+        func message(_ device: UUID) -> [UInt8] {
+            BandObject.signedMessage(
+                name: BandLocation(vaultID: vaultID, device: device, index: 3).name, envelope: [1, 2, 3])
+        }
+        let accountID = try #require(await session.account?.accountID)
+        // The key has signed when it goes, and the ID with it.
+        await deviceKeys.onNextSign {
+            do {
+                try await deviceKeys.delete(accountID: accountID)
+                try await session.registerInPlace()
+            } catch { Issue.record(error) }
+        }
+        await #expect(throws: SyncKeyringError.untrustedAuthor(before)) {
+            _ = try await keyring.signBand(message(before), author: before)
+        }
+        let after = try #require(await session.account?.deviceID)
+        #expect(before != after, "no registration landed: nothing is tested")
+        #expect(await session.lockEpoch == epoch)
+        // The same pass may go on as nobody but the device there is now.
+        await #expect(throws: SyncKeyringError.untrustedAuthor(before)) {
+            _ = try await keyring.signBand(message(before), author: before)
+        }
+        let signature = try await keyring.signBand(message(after), author: after)
+        try await keyring.verifyBand(signature, over: message(after), author: after, vaultID: vaultID)
+    }
+
+    /// A pass's keyring is bound to the unlock the pass began with (§7.11, rule 7): what the pass read, decided and is
+    /// about to sign was read under that unlock, and after a lock and an unlock there are keys again for it. The lock
+    /// and the unlock fall where each operation waits, one place after another; a keyring bound afterwards works.
+    @Test(
+        "a lock and an unlock while a bound operation waits, at each place it waits: locked, and so is every later one")
+    func lockAndUnlockWhileBound() async throws {
+        func relock(_ session: VaultSession) -> @Sendable () async -> Void {
+            {
+                await session.lock()
+                try? await session.unlock(password: TestVault.password)
+            }
+        }
+        // The shared-vault check, which each operation makes first.
+        for index in 0..<4 {
+            let fixture = try await UnreadMarkers.make()
+            let session = fixture.vault.session
+            let bound = await fixture.keyring.bound()
+            let (name, operation) = fixture.operations(of: bound)[index]
+            await fixture.store.onNextDirectoryRead(relock(session))
+            await #expect(throws: SyncKeyringError.locked, "\(name)") { try await operation() }
+            #expect(await session.keys != nil, "\(name)")
+            for (later, operation) in fixture.operations(of: bound) {
+                await #expect(throws: SyncKeyringError.locked, "\(later)") { try await operation() }
+            }
+            let again = await fixture.keyring.bound()
+            #expect(try await again.currentKeyID(vaultID: fixture.work) == fixture.workKey)
+        }
+        // The directory read of `currentKeyID`, whether it answers or fails.
+        for failure in [nil, DirectoryReadStore.Unreadable()] {
+            let fixture = try await UnreadMarkers.make()
+            let bound = await fixture.keyring.bound()
+            #expect(try await bound.currentKeyID(vaultID: fixture.work) == fixture.workKey)
+            await fixture.store.onNextDirectoryRead(relock(fixture.vault.session), thenThrowing: failure)
+            await #expect(throws: SyncKeyringError.locked) {
+                _ = try await bound.currentKeyID(vaultID: fixture.work)
+            }
+        }
+        // The device key's signature, whether it signs or is missing.
+        for failure in [nil, DeviceKeyError.keyMissing] {
+            let deviceKeys = SignHookDeviceKeys()
+            let vault = TestVault(deviceKeys: deviceKeys)
+            try await vault.createAccount()
+            let vaultID = try #require(await vault.session.personalVaultID)
+            let deviceID = try #require(await vault.session.account?.deviceID)
+            let bound = await VaultBandKeyring(session: vault.session).bound()
+            let location = BandLocation(vaultID: vaultID, device: deviceID, index: 3)
+            let message = BandObject.signedMessage(name: location.name, envelope: [1, 2, 3])
+            _ = try await bound.signBand(message, author: deviceID)
+            await deviceKeys.onNextSign(relock(vault.session), thenThrowing: failure)
+            await #expect(throws: SyncKeyringError.locked) {
+                _ = try await bound.signBand(message, author: deviceID)
+            }
+            #expect(await vault.session.keys != nil)
+        }
+    }
+
     /// Review K2-2: a session that has not configured sharing cannot read the sharing state, so with the markers
     /// deleted (A8) it could not tell an owner's shared vault that never rotated from a private one. Every vault but
     /// the Personal one is deferred until sharing is configured and its state loaded, never taken for private.
@@ -848,14 +914,18 @@ struct VaultBandKeyringTests {
         await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
             try await fixture.keyring.verifyBand([0], over: message, author: fixture.deviceID, vaultID: fixture.work)
         }
-        #expect(try await fixture.keyring.trustedAuthors(vaultID: fixture.work).isEmpty)
+        // Who counts is not known, and is never answered as "nobody": that would take every device for lost (§7.11,
+        // rule 3).
+        await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
+            try await fixture.keyring.trustedAuthors(vaultID: fixture.work)
+        }
         // The markers were read meanwhile: what is missing is the sharing state alone.
         #expect(await fixture.vault.session.sharing.markersLoaded)
         // The Personal vault is never shared, configured or not.
         _ = try await fixture.keyring.currentKeyID(vaultID: fixture.personal)
         await BandKeyringPair.configureSharing(fixture.vault.session)
         #expect(try await fixture.keyring.currentKeyID(vaultID: fixture.work) == fixture.workKey)
-        #expect(!(try await fixture.keyring.trustedAuthors(vaultID: fixture.work).isEmpty))
+        #expect(try await fixture.keyring.trustedAuthors(vaultID: fixture.work).devices[fixture.deviceID] != nil)
     }
 
     /// A `lock()` that lands while a keyed operation waits on the sharing state's listing wins as well (§7.6): the load
@@ -863,7 +933,7 @@ struct VaultBandKeyringTests {
     /// unloaded state.
     @Test("a lock that lands while a keyed operation waits on the sharing state wins: the operation throws locked")
     func lockDuringStateLoad() async throws {
-        for index in 0..<5 {
+        for index in 0..<4 {
             let state = ProbedSharingState()
             let fixture = try await UnreadMarkers.make(sharing: state, loadingState: false)
             let (name, operation) = fixture.operations()[index]
@@ -877,29 +947,29 @@ struct VaultBandKeyringTests {
         }
     }
 
-    /// Review K2-3: a sharing state that cannot be read is not read again by every band operation (`bandDigest` is
-    /// asked per record), only once per `bandSharingRetryInterval`. Every answer meanwhile is `trustedKeyUnavailable`,
+    /// Review K2-3: a sharing state that cannot be read is not read again by every band operation (one is made
+    /// per band), only once per `bandSharingRetryInterval`. Every answer meanwhile is `trustedKeyUnavailable`,
     /// as for the read that failed: the vault is never taken for private.
     @Test("a sharing state that cannot be read is read again at most once per interval, and deferred meanwhile")
     func failedStateLoadIsRateLimited() async throws {
         let state = ProbedSharingState()
         let fixture = try await UnreadMarkers.make(sharing: state, loadingState: false)
-        let (keyring, work, workKey) = (fixture.keyring, fixture.work, fixture.workKey)
-        let digest = { _ = try await keyring.bandDigest(of: UUID(), vaultID: work, keyID: workKey) }
+        let (keyring, work) = (fixture.keyring, fixture.work)
+        let asked = { _ = try await keyring.currentKeyID(vaultID: work) }
         await state.setFailing(true)
         let start = await state.listings
         for _ in 0..<5 {
-            await #expect(throws: SyncKeyringError.trustedKeyUnavailable) { try await digest() }
+            await #expect(throws: SyncKeyringError.trustedKeyUnavailable) { try await asked() }
         }
         #expect(await state.listings == start + 1, "one read for five operations")
         // Readable again, but within the interval: still deferred, and not read.
         await state.setFailing(false)
         await fixture.vault.clock.advance(by: VaultSession.bandSharingRetryInterval - 1)
-        await #expect(throws: SyncKeyringError.trustedKeyUnavailable) { try await digest() }
+        await #expect(throws: SyncKeyringError.trustedKeyUnavailable) { try await asked() }
         #expect(await state.listings == start + 1)
         // Once the interval has passed it is read again, and the vault is the account's own.
         await fixture.vault.clock.advance(by: 1)
-        try await digest()
+        try await asked()
         #expect(await state.listings == start + 2)
     }
 
@@ -909,14 +979,14 @@ struct VaultBandKeyringTests {
     func failedStateLoadRetried() async throws {
         let state = ProbedSharingState()
         let fixture = try await UnreadMarkers.make(sharing: state, loadingState: false)
-        let (keyring, work, workKey) = (fixture.keyring, fixture.work, fixture.workKey)
+        let (keyring, work) = (fixture.keyring, fixture.work)
         let session = fixture.vault.session
         await state.setFailing(true)
         /// How many times one band operation read the state; it is deferred whether or not it read it.
         func reads() async -> Int {
             let before = await state.listings
             await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
-                _ = try await keyring.bandDigest(of: UUID(), vaultID: work, keyID: workKey)
+                _ = try await keyring.currentKeyID(vaultID: work)
             }
             return await state.listings - before
         }
@@ -994,20 +1064,20 @@ struct VaultBandKeyringTests {
         let old = ProbedSharingState()
         let fixture = try await UnreadMarkers.make(sharing: old, loadingState: false)
         let session = fixture.vault.session
-        let (keyring, work, workKey) = (fixture.keyring, fixture.work, fixture.workKey)
+        let (keyring, work) = (fixture.keyring, fixture.work)
         await old.setFailing(true)
         let new = ProbedSharingState()
         await new.setFailing(true)
         await old.onNextListing {
             await session.configureSharing(Self.settings(new))
-            _ = try? await keyring.bandDigest(of: UUID(), vaultID: work, keyID: workKey)
+            _ = try? await keyring.currentKeyID(vaultID: work)
         }
         await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
-            try await keyring.bandDigest(of: UUID(), vaultID: work, keyID: workKey)
+            try await keyring.currentKeyID(vaultID: work)
         }
         #expect(await new.listings == 1)
         await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
-            try await keyring.bandDigest(of: UUID(), vaultID: work, keyID: workKey)
+            try await keyring.currentKeyID(vaultID: work)
         }
         #expect(await new.listings == 1, "within the interval the new store is not read again")
     }
@@ -1033,7 +1103,7 @@ struct VaultBandKeyringTests {
     /// store's rows. A revocation moves the registry's heads as well as its revoked list, and a key wrap comes with no
     /// registry change, so only this shows the revoked IDs are in the epoch at all. Since PR #24's merge-gate round 3
     /// (item 12 of its merge checklist), the keyring's own refusal inputs follow the key wraps, rebuilt here from the
-    /// constants themselves, and the label is v2.
+    /// constants themselves, and the label is v3.
     @Test("the verification epoch is the documented encoding of the registry, the key wraps and the refusal inputs")
     func verificationEpochEncoding() async throws {
         let pair = try await BandKeyringPair.make()
@@ -1050,7 +1120,7 @@ struct VaultBandKeyringTests {
         func ordered(_ parts: [[UInt8]]) -> [UInt8] {
             parts.sorted { $0.lexicographicallyPrecedes($1) }.flatMap { $0 }
         }
-        var message = Array("WW-sync-band-epoch-v2".utf8) + pair.vaultID.byteArray
+        var message = Array("WW-sync-band-epoch-v3".utf8) + pair.vaultID.byteArray
         message += [1] + state.genesis.bytes + state.credential.id.bytes
         message += count(state.heads.count) + ordered(state.heads.map(\.bytes))
         message += count(state.devices.count)
@@ -1061,10 +1131,7 @@ struct VaultBandKeyringTests {
             })
         message += count(state.revoked.count) + ordered(state.revoked.keys.map(\.byteArray))
         message += count(wraps.count) + ordered(wraps.map(\.byteArray))
-        let label = Array("WW-sync-band-v1".utf8)
-        let inputs =
-            [DualSignature.version, SignatureDomain.syncBand.rawValue] + count(64) + count(128)
-            + count(label.count) + label
+        let inputs = [DualSignature.version, SignatureDomain.syncBand.rawValue] + count(64) + count(128)
         message += count(inputs.count) + inputs
         let epoch = try await pair.keyringA.verificationEpoch(vaultID: pair.vaultID)
         #expect(epoch == ObjectDigest(hashing: message).bytes)
@@ -1073,12 +1140,11 @@ struct VaultBandKeyringTests {
     /// Merge gate r3 on PR #24, item 12 of its merge checklist, at the production keyring. The threat is none: an
     /// honest upgrade among the account's devices (a reader older than the writer). The band engine remembers a band
     /// refused for its bytes until its token or its refusal epoch moves, and takes the keyring's `authenticationFailed`
-    /// and `untrustedAuthor`, and the `wrongBand` its digest decides, for the bytes. Those depend on values of the
-    /// keyring's own (what `DualSignature.decode` accepts, the band signature domain, the band-key label), so a later
-    /// build that moved one, say a longer device signature let through, left a band refused under the old value unread
-    /// after the upgrade, until its writer wrote it again, and never once the writer was revoked. Now each input moves
-    /// the keyring's epoch: every variant encodes to bytes of its own, and the epoch over the same registry and key
-    /// wraps differs under each.
+    /// and `untrustedAuthor` for the bytes. Those depend on values of the keyring's own (what `DualSignature.decode`
+    /// accepts, the band signature domain), so a later build that moved one, say a longer device signature let through,
+    /// left a band refused under the old value unread after the upgrade, until its writer wrote it again, and never
+    /// once the writer was revoked. Now each input moves the keyring's epoch: every variant encodes to bytes of its
+    /// own, and the epoch over the same registry and key wraps differs under each.
     @Test("each of the band keyring's refusal inputs moves its verification epoch")
     func keyringRefusalInputsMoveTheEpoch() async throws {
         let pair = try await BandKeyringPair.make()
@@ -1093,14 +1159,11 @@ struct VaultBandKeyringTests {
         vary { $0.accountSignatureLength += 1 }
         vary { $0.maximumDeviceSignatureLength += 1 }
         vary { $0.signatureDomain = SignatureDomain.logSegment.rawValue }
-        vary { $0.bandKeyInfo = Array("WW-sync-band-v2".utf8) }
-        vary { $0.bandKeyInfo += [0] }
-        // The same number under the other length, and a byte moved from the label into the lengths' place.
+        // The same number under the other length.
         vary {
             ($0.accountSignatureLength, $0.maximumDeviceSignatureLength) =
                 ($0.maximumDeviceSignatureLength, $0.accountSignatureLength)
         }
-        vary { $0.bandKeyInfo = [] }
         #expect(Set(variants).count == variants.count, "two variants are the same inputs")
         #expect(Set(variants.map(\.bytes)).count == variants.count, "an input does not move the bytes")
         let session = pair.a.session
@@ -1118,14 +1181,12 @@ struct VaultBandKeyringTests {
     /// Merge gate r3 on PR #24, item 12, the other half: the inputs are the values the keyring's checks enforce, read
     /// from the same constants, not copies beside them. A dual signature one byte over the device bound, or of the next
     /// version, or with no device signature at all, is refused by `DualSignature.decode`, and one at the bound is read;
-    /// a band signed under another domain is refused by `verifyBand`; and the label is the one the band digest's
-    /// derivation uses (its known answers are `BandKeysTests`').
+    /// and a band signed under another domain is refused by `verifyBand`.
     @Test("the band keyring's refusal inputs are the values its checks enforce")
     func keyringRefusalInputsAreTheValuesEnforced() async throws {
         let inputs = BandKeyringRefusalInputs()
         #expect(inputs.dualSignatureVersion == DualSignature.version)
         #expect(inputs.signatureDomain == SignatureDomain.syncBand.rawValue)
-        #expect(inputs.bandKeyInfo == BandKeys.bandKeyInfo && inputs.bandKeyInfo == Array("WW-sync-band-v1".utf8))
         let account = [UInt8](repeating: 1, count: inputs.accountSignatureLength)
         let atBound =
             [inputs.dualSignatureVersion] + account
@@ -1163,9 +1224,6 @@ struct VaultBandKeyringTests {
         let keyID = try #require(await owner.session.keys?.vaultKeys.values.first { $0.vaultID == vaultID }?.key.keyID)
         let context = location.envelopeContext(keyID: keyID, bandCount: 32, counter: 1)
         await #expect(throws: SyncKeyringError.notPermitted(vaultID)) {
-            try await keyring.bandDigest(of: UUID(), vaultID: vaultID, keyID: keyID)
-        }
-        await #expect(throws: SyncKeyringError.notPermitted(vaultID)) {
             try await keyring.sealBand([1, 2, 3], context: context)
         }
         await #expect(throws: SyncKeyringError.notPermitted(vaultID)) {
@@ -1178,8 +1236,18 @@ struct VaultBandKeyringTests {
         await #expect(throws: SyncKeyringError.notPermitted(vaultID)) {
             try await keyring.verifyBand([0], over: message, author: deviceID, vaultID: vaultID)
         }
-        #expect(try await keyring.trustedAuthors(vaultID: vaultID).isEmpty)
+        await #expect(throws: SyncKeyringError.notPermitted(vaultID)) {
+            try await keyring.trustedAuthors(vaultID: vaultID)
+        }
         let own = try await owner.session.createVault(name: "Own").id
         _ = try await keyring.currentKeyID(vaultID: own)
+    }
+}
+
+extension VaultSession {
+    /// Gives this installation another device ID, as a sync does for one whose key is gone.
+    fileprivate func registerInPlace() async throws {
+        let account = try #require(try await store.loadAccount())
+        try await registerThisDevice(account: account, keys: try requireKeys(), asNewDevice: true)
     }
 }

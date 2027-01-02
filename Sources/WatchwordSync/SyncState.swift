@@ -3,35 +3,6 @@ import WatchwordEnvelope
 import WatchwordModel
 import WatchwordStore
 
-/// A record version's identity for sync: its Lamport version, the device that wrote it, and whether it is a deletion.
-/// Ordered by version, then device ID byte by byte (docs/02-architecture.md §7.1); at an identical (version, device) a
-/// deletion orders after a live version, so even a device that wrote both resolves the same way everywhere.
-public struct RecordStamp: Hashable, Sendable, Comparable {
-    public var version: UInt64
-    public var device: UUID
-    public var deleted: Bool
-
-    public init(version: UInt64, device: UUID, deleted: Bool = false) {
-        self.version = version
-        self.device = device
-        self.deleted = deleted
-    }
-
-    public init(_ record: StoredRecord) {
-        self.init(version: record.version, device: record.deviceID)
-    }
-
-    public static func < (lhs: RecordStamp, rhs: RecordStamp) -> Bool {
-        if lhs.version != rhs.version { return lhs.version < rhs.version }
-        if lhs.device != rhs.device { return lhs.device.precedes(rhs.device) }
-        return !lhs.deleted && rhs.deleted
-    }
-
-    public var revision: Revision {
-        Revision(version: version, device: device)
-    }
-}
-
 /// What this device knows about one vault's sync streams (docs/02-architecture.md §6, `sync_state`).
 ///
 /// None of it is secret, and all of it except pending deletions (kept apart, in `SyncStateStore`) can be rebuilt from
@@ -193,17 +164,6 @@ public enum ReuploadRefusal: Error, Sendable, Hashable {
     case sharedVault
     /// The vault does not fit in one snapshot.
     case tooLarge
-}
-
-/// A deletion of a record, and what its author had seen of it (`RecordMerger.erasureSummary`).
-public struct Erasure: Sendable, Hashable {
-    public var stamp: RecordStamp
-    public var summary: [UInt8]
-
-    public init(stamp: RecordStamp, summary: [UInt8]) {
-        self.stamp = stamp
-        self.summary = summary
-    }
 }
 
 /// A deletion made on this device and not yet published, with the row it deleted, kept locally until then so the

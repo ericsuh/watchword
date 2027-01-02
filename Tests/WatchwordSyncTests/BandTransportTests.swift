@@ -108,13 +108,13 @@ struct BrokenBandTransport: BandTransport {
         return await base.fetch(name, maximumLength: limit, maximumCopies: maximumCopies)
     }
 
-    func put(_ name: String, contents: [UInt8], expecting token: BandChangeToken?) async throws -> BandChangeToken {
+    func put(_ name: String, contents: [UInt8], expecting token: BandChangeToken?) async throws -> BandWrite {
         let isThere = await base.list(prefix: name).contains { $0.name == name }
         do {
             return try await base.put(
                 name, contents: contents, expecting: fault == .takesTokensOfNothing && !isThere ? nil : token)
         } catch BandTransportError.changedSinceLastRead where fault == .saysBothReplaced {
-            return BandChangeToken([])
+            return BandWrite(token: BandChangeToken([]), settled: true)
         }
     }
 }

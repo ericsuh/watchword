@@ -21,17 +21,15 @@ public enum BandKeyringError: Error, Equatable, Sendable {
 }
 
 /// Every value of the band keyring's own that a refusal the band engine takes for the bytes is checked against
-/// (`BandSyncEngine.isIntrinsic`: `authenticationFailed`, `untrustedAuthor`, and `wrongBand`, which follows from the
-/// keyring's digest), read from the constants the checks read, so that the keyring's verification epoch moves when one
-/// of them does (merge gate r3 on PR #24, item 12 of its merge checklist: the engine's own values are
-/// `BandRefusalInputs`, the keyring's are here). Without them a later build that, say, let a longer device signature
-/// through would leave a band refused under the old bound unread after the upgrade, M1's failure at the keyring.
+/// (`BandSyncEngine.isIntrinsic`: `authenticationFailed` and `untrustedAuthor`), read from the constants the checks
+/// read, so that the keyring's verification epoch moves when one of them does (merge gate r3 on PR #24, item 12 of its
+/// merge checklist: the engine's own values are `BandRefusalInputs`, the keyring's are here). Without them a later
+/// build that, say, let a longer device signature through would leave a band refused under the old bound unread after
+/// the upgrade, M1's failure at the keyring.
 ///
 /// - `DualSignature.version`, `accountSignatureLength` and `maximumDeviceSignatureLength`: what `DualSignature.decode`
 ///   accepts (`verifyBand`'s `authenticationFailed`).
 /// - `SignatureDomain.syncBand`'s raw value: the domain a band's signatures are checked under.
-/// - `BandKeys.bandKeyInfo`: the band-key label, which names the band digest's derivation, so where a record falls
-///   (`wrongBand`).
 ///
 /// Not here, and why: the registry (who may write, their keys, the account key) and the vault's key wraps, which the
 /// epoch holds as state (`bandVerificationEpoch`); the envelope cap `openBand` opens under (`RecordCipher.open`'s
@@ -48,25 +46,26 @@ struct BandKeyringRefusalInputs: Hashable, Sendable {
     var accountSignatureLength = DualSignature.accountSignatureLength
     var maximumDeviceSignatureLength = DualSignature.maximumDeviceSignatureLength
     var signatureDomain = SignatureDomain.syncBand.rawValue
-    var bandKeyInfo = BandKeys.bandKeyInfo
 
-    /// The version and domain bytes, each length as four big-endian bytes, then the label preceded by its length: fixed
-    /// widths and one length-prefixed field last, so two inputs that differ never give the same bytes.
+    /// The version and domain bytes, then each length as four big-endian bytes: fixed widths, so two inputs that differ
+    /// never give the same bytes.
     var bytes: [UInt8] {
         func count(_ n: Int) -> [UInt8] {
             (0..<4).map { UInt8(truncatingIfNeeded: n >> (24 - 8 * $0)) }
         }
         return [dualSignatureVersion, signatureDomain] + count(accountSignatureLength)
-            + count(maximumDeviceSignatureLength) + count(bandKeyInfo.count) + bandKeyInfo
+            + count(maximumDeviceSignatureLength)
     }
 }
 
 // The session as the band engine's keyring (ADR 0011, "Phase 2 needs"; §7.11), called by `VaultBandKeyring`. The same
-// rules as the log's keyring above (§7.6): every key operation reads the keys with `syncKeys()` *after* its last
-// suspension, so a `lock()` that lands meanwhile wins (`SyncKeyringError.locked`); verification needs public keys only.
+// rules as the log's keyring above (§7.6): every key operation reads the keys with `bandKeys(since:)` *after* its last
+// suspension, so a `lock()` that lands meanwhile wins (`SyncKeyringError.locked`), an unlock since or not: `epoch` is
+// the lock count the operation, or the pass it belongs to (`VaultBandKeyring.bound`), began at. Verification needs
+// public keys only.
 extension VaultSession {
     /// The label, and so the version, of the verification epoch's encoding (`bandVerificationEpoch`).
-    static let bandEpochLabel = Array("WW-sync-band-epoch-v2".utf8)
+    static let bandEpochLabel = Array("WW-sync-band-epoch-v3".utf8)
 
     /// How long the band keyring waits before it reads a sharing state that did not load again (review K2-3).
     static let bandSharingRetryInterval: TimeInterval = 60
@@ -132,13 +131,20 @@ extension VaultSession {
     /// (`bandAnswer(after:)`): not the `trustedKeyUnavailable` of the state it left unloaded, nor the `notPermitted` of
     /// markers or a sharing state loaded before the lock, which `lock()` clears neither of (merge gate r3 on PR #25,
     /// finding 1).
-    private func bandKeys(_ vaultID: UUID) async throws -> (UnlockedKeys, AccountRecord) {
-        let (_, account) = try syncKeys()
+    private func bandKeys(_ vaultID: UUID, since epoch: UInt64) async throws -> (UnlockedKeys, AccountRecord) {
+        let (_, account) = try bandKeys(since: epoch)
         do {
             try await refuseSharedBands(vaultID, personalVaultID: account.personalVaultID)
         } catch {
-            throw bandAnswer(after: error)
+            throw bandAnswer(after: error, since: epoch)
         }
+        return try bandKeys(since: epoch)
+    }
+
+    /// The keys, if the vault has not locked since `epoch`: after a lock and an unlock there are keys again, but what
+    /// the caller is about to seal or sign with them was read under the unlock before.
+    private func bandKeys(since epoch: UInt64) throws -> (UnlockedKeys, AccountRecord) {
+        guard epoch == lockEpoch else { throw SyncKeyringError.locked }
         return try syncKeys()
     }
 
@@ -150,9 +156,9 @@ extension VaultSession {
     /// exception is a `StorageFailure`, thrown as it is: a failure of local storage stops the sync whatever else
     /// happened (the engine's `isFatal`, which it asks before anything else), and a lock does not turn it into a
     /// deferral.
-    func bandAnswer(after error: any Error) -> any Error {
+    private func bandAnswer(after error: any Error, since epoch: UInt64) -> any Error {
         if error is any StorageFailure { return error }
-        return (try? syncKeys()) == nil ? SyncKeyringError.locked : error
+        return (try? bandKeys(since: epoch)) == nil ? SyncKeyringError.locked : error
     }
 
     /// The key bands of `vaultID` are sealed under now. A vault the account's directory does not list is
@@ -163,42 +169,31 @@ extension VaultSession {
     /// read (merge gate r2 on PR #25, finding 5) nor the `SyncKeyringError.other` of a store error the read then met
     /// (merge gate r3, finding 1), as in `bandKeys` (`bandAnswer(after:)`); a `StorageFailure` is thrown as it is. The
     /// Personal vault, which `vaultDirectory` always lists, is not read for.
-    func bandCurrentKeyID(vaultID: UUID) async throws -> UUID {
-        let (_, listing) = try await bandKeys(vaultID)
+    func bandCurrentKeyID(vaultID: UUID, since bound: UInt64? = nil) async throws -> UUID {
+        let epoch = bound ?? lockEpoch
+        let (_, listing) = try await bandKeys(vaultID, since: epoch)
         if vaultID != listing.personalVaultID {
             do {
                 try await requireBandDirectoryListing(vaultID, account: listing)
             } catch {
-                throw bandAnswer(after: error)
+                throw bandAnswer(after: error, since: epoch)
             }
         }
-        let (keys, account) = try syncKeys()
+        let (keys, account) = try bandKeys(since: epoch)
         guard let vaultKey = currentVaultKey(vaultID, keys: keys, account: account) else {
             throw SyncKeyringError.unknownKey(vaultID)
         }
         return vaultKey.key.keyID
     }
 
-    /// `BandKeys.digest` under the vault key `keyID` of `vaultID`: any key of the vault this device holds, current or
-    /// not, since a band is read under the key it was sealed with. The band key is derived and zeroised within the
-    /// call. A key this device does not hold is `unknownKey` (it may arrive: the engine defers the band); a key it
-    /// holds for another vault is `authenticationFailed` (review K5-1, as the record level's R10-2): key IDs are unique
-    /// across vaults on a device (S38), so no grant can make that key this vault's. The engine reads that answer here
-    /// as the keyring's failure, a stop (`checkedBand`, `placedBand`), never a refusal of the band it remembers: that
-    /// refusal is `bandOpen`'s, where the bytes are (merge gate r2 on PR #25, finding 3).
-    func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
-        let (keys, _) = try await bandKeys(vaultID)
-        guard let vaultKey = keys.vaultKeys[keyID] else { throw SyncKeyringError.unknownKey(keyID) }
-        guard vaultKey.vaultID == vaultID else { throw SyncKeyringError.authenticationFailed }
-        return BandKeys.digest(of: recordID, vaultKey: vaultKey)
-    }
-
     /// Seals a band with `RecordCipher` under the vault's *current* key, in the context the engine derived from the
     /// band's location (`BandLocation.envelopeContext`). A context naming any other key is refused (`unknownKey`): a
     /// band is never written under a key a rotation has retired.
-    func bandSeal(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+    func bandSeal(
+        _ payload: [UInt8], context: EnvelopeContext, since bound: UInt64? = nil
+    ) async throws -> [UInt8] {
         guard context.kind == .syncBand else { throw BandKeyringError.notABand(context.kind) }
-        let (keys, account) = try await bandKeys(context.vaultID)
+        let (keys, account) = try await bandKeys(context.vaultID, since: bound ?? lockEpoch)
         guard let vaultKey = currentVaultKey(context.vaultID, keys: keys, account: account),
             vaultKey.key.keyID == context.keyID
         else { throw SyncKeyringError.unknownKey(context.keyID) }
@@ -208,8 +203,10 @@ extension VaultSession {
     /// Opens a band under the key its context names. Every failure to open but a key this device does not hold, a
     /// context of another kind and a key held for another vault included, is `authenticationFailed` (§4: tampering is
     /// never told apart from a wrong key).
-    func bandOpen(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
-        let (keys, _) = try await bandKeys(context.vaultID)
+    func bandOpen(
+        _ envelope: [UInt8], context: EnvelopeContext, since bound: UInt64? = nil
+    ) async throws -> [UInt8] {
+        let (keys, _) = try await bandKeys(context.vaultID, since: bound ?? lockEpoch)
         // Defence in depth: the kind is in the envelope's header and its AAD, so `RecordCipher.open` refuses a context
         // of another kind anyway, and dropping this line changes no outcome (review K1-3, an equivalent mutant). It
         // keeps the refusal from depending on the cipher's checks, and refuses before a key is looked up.
@@ -258,12 +255,16 @@ extension VaultSession {
     /// The device key signs after the account key, across a suspension (`dualSignature`), and the keys are read again
     /// after it, whatever it answered (merge gate r3 on PR #25, finding 1): a `lock()` that lands while the device key
     /// signs is `locked`, whether the device key then signed or answered that it is missing (`untrustedAuthor`
-    /// otherwise). No key is used after that suspension either way; what changes is the report.
-    func bandSign(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
+    /// otherwise). No key is used after that suspension either way; what changes is the report. So is the device ID
+    /// read again (§7.11, rule 7): the other caller of `dualSignature` signs what it then commits over the ID it began
+    /// with, and nothing commits a band. Where a registration took the ID away meanwhile, the signature is the old ID's
+    /// last, and is not handed out (`untrustedAuthor`): the store would hold a band nobody will ever write again.
+    func bandSign(_ message: [UInt8], author: UUID, since bound: UInt64? = nil) async throws -> [UInt8] {
+        let epoch = bound ?? lockEpoch
         guard let location = Self.bandLocation(signedIn: message) else {
             throw SyncKeyringError.untrustedAuthor(author)
         }
-        let (keys, account) = try await bandKeys(location.vaultID)
+        let (keys, account) = try await bandKeys(location.vaultID, since: epoch)
         guard author == account.deviceID, location.device == author,
             currentVaultKey(location.vaultID, keys: keys, account: account) != nil
         else { throw SyncKeyringError.untrustedAuthor(author) }
@@ -271,11 +272,11 @@ extension VaultSession {
         do {
             signature = try await dualSignature(message, domain: .syncBand, keys: keys, account: account)
         } catch DeviceKeyError.keyMissing {
-            throw bandAnswer(after: SyncKeyringError.untrustedAuthor(author))
+            throw bandAnswer(after: SyncKeyringError.untrustedAuthor(author), since: epoch)
         } catch {
-            throw bandAnswer(after: error)
+            throw bandAnswer(after: error, since: epoch)
         }
-        _ = try syncKeys()
+        guard try bandKeys(since: epoch).1.deviceID == author else { throw SyncKeyringError.untrustedAuthor(author) }
         return signature
     }
 
@@ -362,13 +363,12 @@ extension VaultSession {
     /// store's errors mapped (`bandStoreError`: a `StorageFailure` as it is, anything else `SyncKeyringError.other`),
     /// and no account, or a registry that cannot be evaluated (no anchor or account key to trust, a row the anchor
     /// names missing), `VaultError.deviceRegistryUnavailable`, thrown as it is. Never an empty answer for a registry
-    /// that could not be read: until K10-1 the three registry reads answered through `try?`, and "nothing retired" made
-    /// a retired carrier look live to the band engine's stash join. The engine takes every error from them but a
-    /// `StorageFailure` for the keyring's failure, a stop. None of them is this keyring's own `locked`: the registry
-    /// needs public state only, so a `locked` met here is the store's, which is not this keyring's (K7-1) and maps to
-    /// `.other` like any store error. The keyring's own wait is the one exception, `bandRegistryWait`: a registry the
-    /// Keychain withholds while the device is locked is `SyncKeyringError.locked`, which the engine reports as a wait
-    /// (review R20-2, round 21 of PR #24).
+    /// that could not be read: a device missing from the answer has stopped counting (§7.11, rule 3). The engine takes
+    /// every error from the registry reads but a `StorageFailure` for the keyring's failure, a stop. None of them is
+    /// this keyring's own `locked`: the registry needs public state only, so a `locked` met here is the store's, which
+    /// is not this keyring's (K7-1) and maps to `.other` like any store error. The keyring's own wait is the one
+    /// exception, `bandRegistryWait`: a registry the Keychain withholds while the device is locked is
+    /// `SyncKeyringError.locked`, which the engine reports as a wait (review R20-2, round 21 of PR #24).
     func bandRegistry() async throws -> (AccountRecord, RegistryView) {
         guard let account = try await bandStoreRead({ try await loadAccount() }) else {
             throw VaultError.deviceRegistryUnavailable
@@ -405,52 +405,32 @@ extension VaultSession {
         }
     }
 
-    /// The devices revoked from the account (`syncRetiredAuthors`, a shared vault's by its own rule), read through
-    /// `bandRegistry`'s mapping: a registry that cannot be read throws, never "nothing retired" (review K10-1), and one
-    /// the Keychain withholds while the device is locked is `SyncKeyringError.locked` (`bandRegistryWait`).
-    func bandRetiredAuthors(vaultID: UUID) async throws -> Set<UUID> {
-        do {
-            return try await syncRetiredAuthors(vaultID: vaultID)
-        } catch VaultError.deviceRegistryUnavailable {
-            if let account = try await bandStoreRead({ try await loadAccount() }) {
-                try await bandRegistryWait(accountID: account.accountID)
-            }
-            throw VaultError.deviceRegistryUnavailable
-        } catch {
-            throw Self.bandStoreError(error)
-        }
-    }
-
-    /// The registry's devices, registered and not revoked, for a vault of the account that is not shared. Throws where
-    /// the registry or the vault directory cannot be read (`bandRegistry`, `bandStoreRead`; review K10-1): until then a
-    /// failed read listed nobody. Two definite answers list nobody: a vault the directory does not list (no device
-    /// writes bands of it here), and one `refuseSharedBands` refuses (a shared vault, `notPermitted`; or not yet known
-    /// whether shared, `trustedKeyUnavailable`). Both fail closed (no other device's bands are listed; since round 21
-    /// of PR #24 no entry leaves a stash slot on this answer either), and the pass's first question (`currentKeyID`)
-    /// has already stopped the pass for the vault (`trustedKeyUnavailable` for an unlisted one since merge gate r1 on
-    /// PR #25, finding 2), unless the answer changed in between.
-    func bandTrustedAuthors(vaultID: UUID) async throws -> Set<UUID> {
+    /// Whose bands count for a vault of the account that is not shared (`BandKeyring.trustedAuthors`; rule 3 of §7.11):
+    /// the registry's devices, registered and not revoked, every one the account's own. Throws where the registry or
+    /// the vault directory cannot be read (`bandRegistry`, `bandStoreRead`; review K10-1), and, where bands do not
+    /// serve the vault or that is not known yet, what the keyring's other calls throw: `trustedKeyUnavailable` for a
+    /// vault the directory does not list (`requireBandDirectoryListing`), `refuseSharedBands`' answer for one that is
+    /// shared or may be. None of them is an empty answer: a device missing from one has stopped counting, and every own
+    /// band would be written again for a read that said nothing. `unread` and `disputed` stay empty: there is one
+    /// account, and its own registry is either read or the call throws.
+    func bandTrustedAuthors(vaultID: UUID) async throws -> BandTrust {
         let (account, view) = try await bandRegistry()
-        guard try await bandStoreRead({ try await vaultDirectory(account) })[vaultID] != nil else { return [] }
-        do {
-            try await refuseSharedBands(vaultID, personalVaultID: account.personalVaultID)
-        } catch SyncKeyringError.notPermitted, SyncKeyringError.trustedKeyUnavailable {
-            return []
-        }
-        return Set(view.state.devices.keys)
+        try await requireBandDirectoryListing(vaultID, account: account)
+        try await refuseSharedBands(vaultID, personalVaultID: account.personalVaultID)
+        return BandTrust(devices: view.state.devices.mapValues { _ in account.accountID })
     }
 
     /// What a band of `vaultID` is checked against, as 32 opaque bytes (`BandKeyring.verificationEpoch`; review finding
     /// 2): SHA-256 over `bandEpochLabel ‖ vaultID`, then the registry as evaluated (its genesis entry, the credential
     /// entry followed, its heads sorted, every registered device's ID, algorithm and public key sorted by ID, and the
     /// revoked IDs sorted), then the IDs of the vault's key wraps in the local store, sorted, then the keyring's own
-    /// refusal inputs (`BandKeyringRefusalInputs`; merge gate r3 on PR #24, which moved the label to v2). Each list,
-    /// and the inputs, is preceded by its count. Every part is public and needs no key, so the epoch is the same locked
-    /// and unlocked; it moves with every registry entry applied (a device added or revoked, a credential change), every
-    /// key wrap added, and every build that changes an input, and with nothing else. A registry or key-wrap read that
-    /// fails throws (`bandRegistry`, `bandStoreRead`; review K10-1): until then it gave a single zero byte in the
-    /// registry's place, or no key wraps, an epoch that reset what the engine had refused for the bytes, from a read
-    /// that said nothing. `inputs` is for tests; the keyring passes the build's.
+    /// refusal inputs (`BandKeyringRefusalInputs`; merge gate r3 on PR #24; v3 of the label dropped the band digest's).
+    /// Each list, and the inputs, is preceded by its count. Every part is public and needs no key, so the epoch is the
+    /// same locked and unlocked; it moves with every registry entry applied (a device added or revoked, a credential
+    /// change), every key wrap added, and every build that changes an input, and with nothing else. A registry or
+    /// key-wrap read that fails throws (`bandRegistry`, `bandStoreRead`; review K10-1): until then it gave a single
+    /// zero byte in the registry's place, or no key wraps, an epoch that reset what the engine had refused for the
+    /// bytes, from a read that said nothing. `inputs` is for tests; the keyring passes the build's.
     func bandVerificationEpoch(
         vaultID: UUID, inputs: BandKeyringRefusalInputs = BandKeyringRefusalInputs()
     ) async throws -> [UInt8] {
@@ -485,36 +465,34 @@ extension VaultSession {
 /// cannot witness both (Swift does not overload on `throws`).
 struct VaultBandKeyring: BandKeyring {
     let session: VaultSession
+    /// The session's lock count that every key operation is bound to; `nil` binds each to the count at its own start.
+    var epoch: UInt64?
 
-    func currentKeyID(vaultID: UUID) async throws -> UUID {
-        try await session.bandCurrentKeyID(vaultID: vaultID)
+    func bound() async -> any BandKeyring {
+        VaultBandKeyring(session: session, epoch: await session.lockCount)
     }
 
-    func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
-        try await session.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+    func currentKeyID(vaultID: UUID) async throws -> UUID {
+        try await session.bandCurrentKeyID(vaultID: vaultID, since: epoch)
     }
 
     func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
-        try await session.bandSeal(payload, context: context)
+        try await session.bandSeal(payload, context: context, since: epoch)
     }
 
     func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
-        try await session.bandOpen(envelope, context: context)
+        try await session.bandOpen(envelope, context: context, since: epoch)
     }
 
     func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
-        try await session.bandSign(message, author: author)
+        try await session.bandSign(message, author: author, since: epoch)
     }
 
     func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
         try await session.bandVerify(signature, over: message, author: author, vaultID: vaultID)
     }
 
-    func retiredAuthors(vaultID: UUID) async throws -> Set<UUID> {
-        try await session.bandRetiredAuthors(vaultID: vaultID)
-    }
-
-    func trustedAuthors(vaultID: UUID) async throws -> Set<UUID> {
+    func trustedAuthors(vaultID: UUID) async throws -> BandTrust {
         try await session.bandTrustedAuthors(vaultID: vaultID)
     }
 

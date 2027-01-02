@@ -174,10 +174,8 @@ public struct SyncPayload: Sendable, Hashable {
     package static let zeroUUID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
     /// The smallest an entry can encode to, used to bound declared counts.
     static let minimumEntryLength = 16 + 1 + 16 + 8 + 16 + 1 + 4
-    /// One record envelope; an item is at most 1 MiB of plaintext (`ItemCodec`), so this is generous.
-    public static let maximumEntryEnvelopeLength = 2 << 20
-    /// An erasure summary is a version vector: one entry per device that ever wrote the record.
-    public static let maximumErasureLength = 64 << 10
+    public static let maximumEntryEnvelopeLength = RecordFormat.maximumEntryEnvelopeLength
+    public static let maximumErasureLength = RecordFormat.maximumErasureLength
 
     public var kind: SyncObjectLocation.Kind
     public var vaultID: UUID
@@ -343,12 +341,11 @@ public struct SyncPayload: Sendable, Hashable {
     // MARK: - Helpers
 
     static func bytes(_ id: UUID) -> [UInt8] {
-        let u = id.uuid
-        return [u.0, u.1, u.2, u.3, u.4, u.5, u.6, u.7, u.8, u.9, u.10, u.11, u.12, u.13, u.14, u.15]
+        RecordFormat.bytes(id)
     }
 
     static func littleEndian<T: FixedWidthInteger>(_ value: T) -> [UInt8] {
-        (0..<(T.bitWidth / 8)).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) }
+        RecordFormat.littleEndian(value)
     }
 }
 

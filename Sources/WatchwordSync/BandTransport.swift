@@ -39,12 +39,30 @@ public struct BandFetch: Sendable, Hashable {
     /// anything else the store says, and a store that lies about it could delete the copy anyway.
     public var oversized: Int
     public var token: BandChangeToken
+    /// Whether the provider says that what it returned is what the whole store holds under the name now: current, and
+    /// uploaded (docs/02-architecture.md §7.11, rule 7). A folder kept by another program holds a band this device
+    /// wrote before anyone else can read it, and may hold an old one it has not replaced yet; then this is `false`. It
+    /// is the store's claim like everything else here: the engine waits on `false`, and no check is skipped on `true`.
+    public var settled: Bool
 
-    public init(copies: [[UInt8]], omitted: Int = 0, oversized: Int = 0, token: BandChangeToken) {
+    public init(copies: [[UInt8]], omitted: Int = 0, oversized: Int = 0, token: BandChangeToken, settled: Bool) {
         self.copies = copies
         self.omitted = omitted
         self.oversized = oversized
         self.token = token
+        self.settled = settled
+    }
+}
+
+/// What a `put` did: the token the name has now, and whether the store as a whole holds the band already
+/// (`BandFetch.settled`, asked of the band just written).
+public struct BandWrite: Sendable, Hashable {
+    public var token: BandChangeToken
+    public var settled: Bool
+
+    public init(token: BandChangeToken, settled: Bool) {
+        self.token = token
+        self.settled = settled
     }
 }
 
@@ -81,8 +99,9 @@ public protocol BandTransport: Sendable {
     /// Replaces everything under `name` (the current object and every copy beside it) with `contents`, if what is there
     /// still has the token `expecting` (`nil`: nothing is there). Throws `changedSinceLastRead` otherwise, where the
     /// provider can tell (CloudKit); a provider that cannot (a file provider) may keep the loser as a conflict copy
-    /// instead, which every reader joins. Returns the new token.
-    func put(_ name: String, contents: [UInt8], expecting: BandChangeToken?) async throws -> BandChangeToken
+    /// instead, which every reader joins. Returns the new token, and whether the band has settled. An error says
+    /// nothing about whether the band landed: the engine finds out at its next read.
+    func put(_ name: String, contents: [UInt8], expecting: BandChangeToken?) async throws -> BandWrite
 }
 
 /// A band transport in memory, shared by every simulated device that should see the same store, with seams for what a
@@ -134,7 +153,7 @@ public actor InMemoryBandTransport: BandTransport {
         guard let entry = entries[name] else { return nil }
         let all = (entry.current.map { [$0] } ?? []) + entry.copies
         guard !all.isEmpty else { return nil }
-        var fetched = BandFetch(copies: [], token: entry.token)
+        var fetched = BandFetch(copies: [], token: entry.token, settled: true)
         for bytes in all {
             if fetched.copies.count < maximumCopies, bytes.count <= maximumLength {
                 fetched.copies.append(bytes)
@@ -146,14 +165,14 @@ public actor InMemoryBandTransport: BandTransport {
         return fetched
     }
 
-    public func put(_ name: String, contents: [UInt8], expecting: BandChangeToken?) throws -> BandChangeToken {
+    public func put(_ name: String, contents: [UInt8], expecting: BandChangeToken?) throws -> BandWrite {
         let existing = entries[name].flatMap { $0.current != nil || !$0.copies.isEmpty ? $0 : nil }
         if existing?.token == expecting || (existing == nil && expecting == nil) {
             let token = newToken()
             var history = existing?.history ?? []
             history.append(contents)
             entries[name] = Entry(current: contents, copies: [], token: token, history: history)
-            return token
+            return BandWrite(token: token, settled: true)
         }
         switch conflictBehaviour {
         case .refuse:
@@ -168,7 +187,7 @@ public actor InMemoryBandTransport: BandTransport {
             entry.history.append(contents)
             entry.token = newToken()
             entries[name] = entry
-            return written
+            return BandWrite(token: written, settled: true)
         }
     }
 

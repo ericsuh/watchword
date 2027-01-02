@@ -15,8 +15,11 @@ public enum FakeMAC {
         var lane: UInt64 = 0
         while output.count < length {
             var state: UInt64 = 0xCBF2_9CE4_8422_2325 ^ (lane &* 0x9E37_79B9_7F4A_7C15)
-            for byte in key + [0xFF] + message {
-                state = mix((state ^ UInt64(byte)) &* 0x0000_0100_0000_01B3)
+            let input = key + [0xFF] + message
+            var index = 0
+            while index < input.count {
+                state = mix((state ^ UInt64(input[index])) &* 0x0000_0100_0000_01B3)
+                index += 1
             }
             state = mix(state ^ UInt64(message.count))
             output += (0..<8).map { UInt8(truncatingIfNeeded: state >> (8 * $0)) }
@@ -41,9 +44,7 @@ public enum FakeCipher {
     {
         let header = try EnvelopeHeader(
             kind: context.kind, keyID: context.keyID, nonce: nonce, aad: context.canonicalAAD())
-        let ciphertext = keystream(key: key, nonce: nonce, count: plaintext.count).enumerated().map {
-            $0.element ^ plaintext[$0.offset]
-        }
+        let ciphertext = masked(plaintext, key: key, nonce: nonce)
         let tag = FakeMAC.tag(key: key, message: header.serialized() + ciphertext)
         return try Envelope(header: header, ciphertext: ciphertext + tag).serialized()
     }
@@ -58,23 +59,25 @@ public enum FakeCipher {
             FakeMAC.tag(key: key, message: envelope.authenticatedData + ciphertext)
                 == Array(envelope.ciphertext[split...])
         else { throw SyncKeyringError.authenticationFailed }
-        return keystream(key: key, nonce: envelope.header.nonce, count: ciphertext.count).enumerated().map {
-            $0.element ^ ciphertext[$0.offset]
-        }
+        return masked(ciphertext, key: key, nonce: envelope.header.nonce)
     }
 
-    static func keystream(key: [UInt8], nonce: [UInt8], count: Int) -> [UInt8] {
+    /// `bytes` under the keystream of `key` and `nonce`; the same call takes it off again. One loop over the array in
+    /// place: the suites run this unoptimised, over every byte of every band, and it is most of what they cost.
+    static func masked(_ bytes: [UInt8], key: [UInt8], nonce: [UInt8]) -> [UInt8] {
         var generator = SeededGenerator(
             seed: FakeMAC.tag(key: key, message: nonce, length: 8).enumerated().reduce(0) {
                 $0 | UInt64($1.element) << (8 * UInt64($1.offset))
             })
-        var bytes: [UInt8] = []
-        bytes.reserveCapacity(count + 8)
-        while bytes.count < count {
-            let word = generator.next()
-            bytes += (0..<8).map { UInt8(truncatingIfNeeded: word >> (8 * $0)) }
+        var masked = bytes
+        var word: UInt64 = 0
+        var index = 0
+        while index < masked.count {
+            if index & 7 == 0 { word = generator.next() }
+            masked[index] ^= UInt8(truncatingIfNeeded: word >> (8 * UInt64(index & 7)))
+            index += 1
         }
-        return Array(bytes.prefix(count))
+        return masked
     }
 }
 
@@ -84,6 +87,10 @@ public actor FakeAccountKeys {
     private var currentKey: [UUID: UUID] = [:]
     private var deviceSecrets: [UUID: [UInt8]] = [:]
     private var retired: Set<UUID> = []
+    /// The account of each device that is not `ownAccount`'s (a shared vault's other members).
+    private var accounts: [UUID: UUID] = [:]
+    private var unreadAccounts: Set<UUID> = []
+    private var disputedAccounts: Set<UUID> = []
     private var generator: SeededGenerator
 
     public init(seed: UInt64 = 1) {
@@ -97,6 +104,12 @@ public actor FakeAccountKeys {
         vaultKeys[vaultID, default: [:]][keyID] = randomBytes(32)
         currentKey[vaultID] = keyID
         return keyID
+    }
+
+    /// Makes a key the vault already has its current one: what a device that has not heard of a later key goes by.
+    public func useVaultKey(_ keyID: UUID, vaultID: UUID) {
+        precondition(vaultKeys[vaultID]?[keyID] != nil, "a key of the vault")
+        currentKey[vaultID] = keyID
     }
 
     /// Enrols a device: it can sign, and its signatures verify.
@@ -116,13 +129,36 @@ public actor FakeAccountKeys {
         retired.insert(device)
     }
 
-    func retiredDevices() -> Set<UUID> {
-        retired
+    /// The account of every device a test gives none of its own.
+    public static let ownAccount = UUID(uuidString: "ACC00000-0000-4000-8000-000000000001")!
+
+    /// Enrols a device of another account, whose bands count as its own account's (`BandTrust`).
+    public func trust(device: UUID, account: UUID) {
+        trust(device: device)
+        accounts[device] = account
     }
 
-    /// The devices whose signatures verify now.
-    func trustedDevices() -> Set<UUID> {
-        Set(deviceSecrets.keys)
+    /// The accounts whose device lists cannot be read from now on (`BandTrust.unread`): their devices do not count.
+    public func setUnread(accounts: Set<UUID>) {
+        unreadAccounts = accounts
+    }
+
+    /// The accounts whose device lists disagree from now on (`BandTrust.disputed`). Their devices count as before,
+    /// unless the test also takes one away.
+    public func setDisputed(accounts: Set<UUID>) {
+        disputedAccounts = accounts
+    }
+
+    /// Whose bands count now.
+    func bandTrust() -> BandTrust {
+        let devices = deviceSecrets.keys.map { ($0, accounts[$0] ?? Self.ownAccount) }
+        return BandTrust(
+            devices: Dictionary(uniqueKeysWithValues: devices.filter { !unreadAccounts.contains($0.1) }),
+            unread: unreadAccounts, disputed: disputedAccounts)
+    }
+
+    func retiredDevices() -> Set<UUID> {
+        retired
     }
 
     /// The IDs of every key of `vaultID`.
@@ -172,6 +208,8 @@ public actor FakeSyncKeyring: SyncKeyring {
     public let deviceID: UUID
     public let keys: FakeAccountKeys
     public private(set) var isLocked = false
+    /// How many times it has locked.
+    public private(set) var lockCount = 0
 
     public init(deviceID: UUID, keys: FakeAccountKeys) {
         self.deviceID = deviceID
@@ -180,6 +218,7 @@ public actor FakeSyncKeyring: SyncKeyring {
 
     public func lock() {
         isLocked = true
+        lockCount += 1
     }
 
     public func unlock() {
@@ -325,6 +364,18 @@ public struct FakeItemMerger: BandRecordMerger {
 
     public func admit(_ record: StoredRecord) async throws {
         try await base.admit(record)
+    }
+
+    public func known(of device: UUID, in record: StoredRecord) async throws -> UInt64 {
+        try await base.known(of: device, in: record)
+    }
+
+    public func known(of device: UUID, inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> UInt64 {
+        try await base.known(of: device, inErasure: summary, kind: kind)
+    }
+
+    public func deleters(inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> Set<UUID> {
+        try await base.deleters(inErasure: summary, kind: kind)
     }
 
     public func erasureSummary(of record: StoredRecord) async throws -> [UInt8] {

@@ -52,7 +52,10 @@ struct ItemCodecTests {
         let current = ItemCodec.admission
         var variants = [current]
         var variant = current
-        variant.schemaVersion += 1
+        variant.schemaVersions = 1...(current.schemaVersions.upperBound + 1)
+        variants.append(variant)
+        // A build that no longer reads the lowest version.
+        variant.schemaVersions = 2...(current.schemaVersions.upperBound + 1)
         variants.append(variant)
         variant = current
         variant.maximumPayloadLength += 1
@@ -72,7 +75,7 @@ struct ItemCodecTests {
         #expect(Set(variants.map(\.epoch)).count == variants.count)
         func admission(_ kinds: [String], _ cases: [String] = []) -> ItemCodec.Admission {
             ItemCodec.Admission(
-                schemaVersion: 1, maximumPayloadLength: 1, maximumEnvelopeLength: 1, fieldKinds: kinds,
+                schemaVersions: 1...1, maximumPayloadLength: 1, maximumEnvelopeLength: 1, fieldKinds: kinds,
                 groupValueCases: cases, decodingRevision: 1)
         }
         #expect(admission(["ab", "c"]).epoch != admission(["a", "bc"]).epoch)
@@ -142,7 +145,7 @@ struct ItemCodecTests {
     @Test("the admission names the limits and field kinds the codec enforces")
     func admissionIsWhatTheCodecEnforces() throws {
         let admission = ItemCodec.admission
-        #expect(admission.schemaVersion == ItemCodec.schemaVersion)
+        #expect(admission.schemaVersions == ItemCodec.schemaVersions)
         #expect(admission.maximumEnvelopeLength == ItemCodec.maximumEnvelopeLength)
         #expect(admission.maximumEnvelopeLength > admission.maximumPayloadLength)
         #expect(admission.decodingRevision == ItemCodec.decodingRevision)

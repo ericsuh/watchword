@@ -305,13 +305,13 @@ extension AdversarialBandSyncTests {
     }
 
     /// A's band `index` with its hand-on of M's full band part deferred, waiting (`handOnWaiting`), under a band limit
-    /// of 16 KiB: decision 3's adversary M, while trusted, fills the band to just under the limit for every older
+    /// of 17 KiB: decision 3's adversary M, while trusted, fills the band to just under the limit for every older
     /// reader to hand on once it is revoked, and A has an item of its own there.
     static func waitingBand(
         _ index: Int, seed: UInt64
     ) async throws -> (BandHousehold, BandTestClient, BandSyncEngine, SeededGenerator) {
         var (household, a, generator) = try await H.passingReader(seed: seed)
-        let limit = 16 << 10
+        let limit = H.oneStepLimit
         let reader = H.engine(of: a, transport: household.base) { $0.maximumBandLength = limit }
         let m = await household.device(H.randomID(using: &generator))
         _ = try await Self.fill(index, of: m, limit: limit, household, using: &generator)
@@ -411,7 +411,7 @@ extension AdversarialBandSyncTests {
         let reader = H.engine(of: a, transport: household.base) { $0.maximumBandLength = limit }
         await household.keys.retire(device: m.deviceID)
         let handOn = try await reader.sync()
-        #expect(handOn.bandsWritten == [index] && handOn.handOnDeferred == 2)
+        #expect(handOn.bandsWritten.contains(index) && handOn.handOnDeferred == 2)
         #expect(try await reader.currentState().handOnWaiting[index]?.handedOn == 4)
         let b = await household.device(H.randomID(using: &generator))
         try await b.save(H.login(try await H.id(inBand: index, of: b, using: &generator), title: "B"))

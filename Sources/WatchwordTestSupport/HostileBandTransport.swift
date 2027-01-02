@@ -45,6 +45,23 @@ public actor HostileBandTransport: BandTransport {
     private var staleHistory: [String: [[UInt8]]] = [:]
     private var stalePercent = 0
     private var servingStale: [String: Int] = [:]
+    /// What the next `put`s do in turn, each of which answers `unavailable`.
+    private var failures: [FailedPut] = []
+    /// The bytes of every `put` that failed, by name, oldest first: what the provider can still show.
+    public private(set) var failedPuts: [String: [[UInt8]]] = [:]
+    /// Names whose every `put` throws `SyncTransportError.objectUnreadable` and stores nothing: one band the provider
+    /// cannot write, for as long as it lasts.
+    public private(set) var unwritable: Set<String> = []
+    /// Names whose bands the provider does not call settled: written and readable here, not uploaded, or not known to
+    /// be the newest (`BandFetch.settled`).
+    public private(set) var unsettled: Set<String> = []
+
+    /// What a `put` that reported a failure did.
+    public enum FailedPut: Sendable {
+        case dropped
+        /// The band was stored all the same, and only the answer was lost.
+        case landed
+    }
 
     public init(base: any BandTransport, seed: UInt64 = 1, duplicatesAndReorders: Bool = false, dropPercent: Int = 0) {
         self.base = base
@@ -99,14 +116,16 @@ public actor HostileBandTransport: BandTransport {
         guard !withheld.contains(name) else { return nil }
         if let version = servingStale[name], let bytes = staleHistory[name]?[version] {
             counts.fetchedBytes += bytes.count
-            return BandFetch(copies: [bytes], token: Self.staleToken(version))
+            return BandFetch(
+                copies: [bytes], token: Self.staleToken(version), settled: !unsettled.contains(name))
         }
-        let fetched = try await base.fetch(name, maximumLength: maximumLength, maximumCopies: maximumCopies)
+        var fetched = try await base.fetch(name, maximumLength: maximumLength, maximumCopies: maximumCopies)
+        if unsettled.contains(name) { fetched?.settled = false }
         counts.fetchedBytes += fetched?.copies.reduce(0) { $0 + $1.count } ?? 0
         return fetched
     }
 
-    public func put(_ name: String, contents: [UInt8], expecting: BandChangeToken?) async throws -> BandChangeToken {
+    public func put(_ name: String, contents: [UInt8], expecting: BandChangeToken?) async throws -> BandWrite {
         if let racing = races.removeValue(forKey: name) {
             // Another writer of the same name gets there first: the base sees two writes over one token.
             let current = try await base.fetch(name, maximumLength: Int.max, maximumCopies: 1)?.token
@@ -114,7 +133,32 @@ public actor HostileBandTransport: BandTransport {
         }
         counts.puts += 1
         counts.putBytes += contents.count
-        return try await base.put(name, contents: contents, expecting: expecting)
+        if unwritable.contains(name) { throw SyncTransportError.objectUnreadable(name) }
+        if !failures.isEmpty {
+            failedPuts[name, default: []].append(contents)
+            if failures.removeFirst() == .landed {
+                _ = try await base.put(name, contents: contents, expecting: expecting)
+            }
+            throw SyncTransportError.unavailable
+        }
+        var write = try await base.put(name, contents: contents, expecting: expecting)
+        if unsettled.contains(name) { write.settled = false }
+        return write
+    }
+
+    /// Makes the next `outcomes.count` puts fail, each with what it did.
+    public func failPuts(_ outcomes: [FailedPut]) {
+        failures = outcomes
+    }
+
+    /// Makes every `put` of `names`, and of no other, fail for a reason of that band's alone.
+    public func refusePuts(of names: Set<String>) {
+        unwritable = names
+    }
+
+    /// Says of `names`, and of no other, that they have not settled.
+    public func setUnsettled(_ names: Set<String>) {
+        unsettled = names
     }
 
     /// At the next `put` of `name`, writes `contents` there first, over whatever is current: a second installation

@@ -20,6 +20,8 @@ public enum ItemCodecError: Error, Equatable, Sendable {
 public enum ItemCodec {
     /// Bound into each record's authenticated data as `schemaVersion`; a record relabelled with another fails closed.
     public static let schemaVersion: UInt64 = 1
+    /// The versions this build reads (`SyncConfiguration.schemaVersions`); it writes `schemaVersion`.
+    public static let schemaVersions: ClosedRange<UInt64> = 1...schemaVersion
     /// Items are kilobytes; a passkey with a large blob and long notes stays well under this (SEC9).
     public static let maximumPayloadLength = 1 << 20
     /// The longest item envelope `RecordCipher.open` is given (`VaultSession.openItem`): the payload and the envelope's
@@ -44,7 +46,9 @@ public enum ItemCodec {
     /// at its carrier's revocation). An epoch that moves when nothing widened costs one re-read of the bands remembered
     /// refused; one that does not move when admission widened can cost a version.
     public struct Admission: Hashable, Sendable {
-        public var schemaVersion: UInt64
+        /// The versions this build reads, not the one it writes: a build that reads one more and goes on writing the
+        /// same admits what this one refused.
+        public var schemaVersions: ClosedRange<UInt64>
         public var maximumPayloadLength: Int
         public var maximumEnvelopeLength: Int
         /// The raw values of the field kinds this build decodes, a set (the epoch reads them sorted, without repeats):
@@ -56,10 +60,10 @@ public enum ItemCodec {
         public var decodingRevision: UInt64
 
         public init(
-            schemaVersion: UInt64, maximumPayloadLength: Int, maximumEnvelopeLength: Int, fieldKinds: [String],
-            groupValueCases: [String], decodingRevision: UInt64
+            schemaVersions: ClosedRange<UInt64>, maximumPayloadLength: Int, maximumEnvelopeLength: Int,
+            fieldKinds: [String], groupValueCases: [String], decodingRevision: UInt64
         ) {
-            self.schemaVersion = schemaVersion
+            self.schemaVersions = schemaVersions
             self.maximumPayloadLength = maximumPayloadLength
             self.maximumEnvelopeLength = maximumEnvelopeLength
             self.fieldKinds = fieldKinds.sorted()
@@ -72,8 +76,8 @@ public enum ItemCodec {
         public var epoch: [UInt8] {
             var bytes = Array("WWIA".utf8)
             for value in [
-                schemaVersion, UInt64(clamping: maximumPayloadLength), UInt64(clamping: maximumEnvelopeLength),
-                decodingRevision,
+                schemaVersions.lowerBound, schemaVersions.upperBound, UInt64(clamping: maximumPayloadLength),
+                UInt64(clamping: maximumEnvelopeLength), decodingRevision,
             ] {
                 bytes += Self.littleEndian(value)
             }
@@ -96,7 +100,7 @@ public enum ItemCodec {
     /// This build's admission: the values `decode` and `VaultSession.openItem` enforce.
     public static var admission: Admission {
         Admission(
-            schemaVersion: schemaVersion, maximumPayloadLength: maximumPayloadLength,
+            schemaVersions: schemaVersions, maximumPayloadLength: maximumPayloadLength,
             maximumEnvelopeLength: maximumEnvelopeLength, fieldKinds: FieldKind.allCases.map(\.rawValue),
             groupValueCases: ItemGroupValue.Kind.allCases.map(\.rawValue), decodingRevision: decodingRevision)
     }

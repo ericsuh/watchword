@@ -49,4 +49,30 @@ public struct EnvelopeContext: Sendable, Hashable {
             6: .unsigned(recordVersion),
         ]).encoded()
     }
+
+    /// The schema version `aad` claims, if `aad` is this context's encoding at that version and differs from it in
+    /// nothing else; `nil` for any other bytes.
+    ///
+    /// Authenticated data is compared, never parsed (`CBORValue`), and this keeps to it: one integer is read, at the
+    /// place a canonical context always has it, and then the whole context is encoded again with it and compared byte
+    /// for byte. So the integer's own encoding, and everything before and after it, must be the canonical one.
+    func schemaVersion(claimedBy aad: [UInt8]) -> UInt64? {
+        // The map's head; keys 1 and 2, each with a UUID behind its one-byte head; key 3.
+        let start = 1 + 2 * (1 + 1 + 16) + 1
+        guard aad.count > start else { return nil }
+        let claimed: UInt64
+        switch aad[start] {
+        case 0..<24:
+            claimed = UInt64(aad[start])
+        case 24...27:
+            let length = 1 << Int(aad[start] - 24)
+            guard aad.count > start + length else { return nil }
+            claimed = aad[(start + 1)...(start + length)].reduce(0) { $0 << 8 | UInt64($1) }
+        default:
+            return nil
+        }
+        var context = self
+        context.schemaVersion = claimed
+        return aad == context.canonicalAAD() ? claimed : nil
+    }
 }

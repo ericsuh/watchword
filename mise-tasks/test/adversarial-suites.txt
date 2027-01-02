@@ -33,6 +33,8 @@ staging files
 Emergency Kit staging
 darwin: Emergency Kit staging, renderer
 sync state (prototype)
+bands of a later format
+record kinds in bands
 HTTP client
 darwin: HTTP transport
 linux: HTTP transport, Linux

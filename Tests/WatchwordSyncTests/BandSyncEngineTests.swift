@@ -250,7 +250,7 @@ struct BandSyncEngineTests {
         try await b.save(Household.login(x, title: "x first"))
         try await household.settle()
         var other = BandTestClient.schemaVersions
-        other[.item] = (other[.item] ?? 1) + 1
+        other[.item] = 2...2
         let skewed = BandSyncEngine(
             vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
             transport: household.base, keyring: a.keyring, merger: FakeItemMerger(keyring: a.keyring),
@@ -583,6 +583,7 @@ struct BandSyncEngineTests {
             name,
             contents: try await a.signedBand(
                 index: index, counter: counter, records: [BandRecord(key: row.key, row: row, erasure: nil)]))
+        await household.wroteItself(a.deviceID, in: a.stateStore)
         try await a.save(Household.login(near, title: "the edit that dirties the band"))
         let report = try await a.sync()
         #expect(report.recordsRefused.contains { $0.reason == .versionOutOfReach(far) })
@@ -620,6 +621,7 @@ struct BandSyncEngineTests {
             name,
             contents: try await a.signedBand(
                 index: index, counter: counter + 2, records: [BandRecord(key: second.key, row: second, erasure: nil)]))
+        await household.wroteItself(a.deviceID, in: a.stateStore)
         try await a.save(Household.login(y, title: "this device's", password: "other"))
         let engine = BandSyncEngine(
             vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
@@ -667,6 +669,7 @@ struct BandSyncEngineTests {
             name,
             contents: try await a.signedBand(
                 index: index, counter: counter + 2, records: [BandRecord(key: byR.key, row: byR, erasure: nil)]))
+        await household.wroteItself(a.deviceID, in: a.stateStore)
         try await a.save(Household.login(try await H.id(inBand: index, of: a, using: &generator), title: "beside"))
         let engine = BandSyncEngine(
             vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
@@ -858,10 +861,11 @@ struct BandSyncEngineTests {
 
     /// Review finding 16: A1 serves an own band as it was (a rollback, under a moved token), or plants an old genuine
     /// copy or junk beside it. Each used to make the owner rewrite the band, about state ÷ N of upload, at every sync
-    /// A1 cared to. A copy that adds nothing this device must carry on costs it no upload; one written above its last
-    /// counter, or whose join changed what it holds, still does.
+    /// A1 cared to. A copy beside the band that adds nothing this device must carry on costs it no upload. A rollback
+    /// costs one upload and no more: the store then lacks what this device wrote last, which nobody new could read, so
+    /// it is written again (docs/02-architecture.md §7.11, rule 7), and the next sync writes nothing.
     @Test(
-        "a stale, replayed or junk copy of an own band that adds nothing forces no rewrite",
+        "a stale or junk copy beside an own band forces no rewrite, and a rolled-back band is put right once",
         arguments: OwnBandReplay.allCases)
     func ownBandReplayForcesNoRewrite(_ replay: OwnBandReplay) async throws {
         let household = await H.make(2, conflicts: .keepBoth)
@@ -881,9 +885,12 @@ struct BandSyncEngineTests {
             await household.base.plantCopy(location.name, contents: [0x57, 0x57, 0x42, 0x4F, 1, 0, 0])
         }
         let report = try await a.sync()
-        #expect(report.fetched == 1)
-        #expect(report.bandsWritten.isEmpty && report.uploadedBytes == 0, "\(replay)")
+        #expect(report.fetched == (replay == .rolledBack ? 2 : 1), "once more before it is written over")
+        #expect(report.bandsWritten == (replay == .rolledBack ? [location.index] : []), "\(replay)")
+        #expect((report.uploadedBytes == 0) == (replay != .rolledBack), "\(replay)")
         #expect(try await a.item(id).title == "v2")
+        #expect(try await household.newcomer().items[id]?.title == "v2")
+        #expect(try await a.sync().bandsWritten.isEmpty)
     }
 
     /// Review finding 13: anyone who can create a file can add a band name under a device nobody enrolled. Only the
@@ -920,55 +927,61 @@ struct BandSyncEngineTests {
         #expect(report.missing.isEmpty)
     }
 
-    @Test("a device whose store and band state were rolled back joins its own bands before writing (P3)")
-    func rolledBackDeviceJoinsItsOwnBands() async throws {
+    /// Put back to before it wrote anything, a device does not go on under its ID (docs/02-architecture.md §7.11, rule
+    /// 7): what it made since would take numbers that stand for other edits. Under a new one it joins what it wrote
+    /// then, like every other device's work, and all of it stands beside what it made since.
+    @Test("a device whose store and band state were rolled back stops, and under a new ID holds both")
+    func rolledBackDeviceStops() async throws {
         let household = await H.make(2)
         let (a, b) = (household.devices[0], household.devices[1])
         var generator = SeededGenerator(seed: 0x9E5)
         let ids = (0..<6).map { _ in UUID.random(using: &generator) }
         for id in ids { try await a.save(Household.login(id, title: "v1")) }
         try await household.settle()
-        let counterBefore = try await a.state().counter
         // Restored from a backup taken before anything was written: empty store, no band state.
         let restored = BandTestClient(
             deviceID: a.deviceID, vaultID: H.vault, keys: household.keys, transport: household.base)
         try await restored.save(Household.login(UUID.random(using: &generator), title: "written after the restore"))
-        try await restored.sync()
-        #expect(try await restored.state().counter > counterBefore)
-        for id in ids { #expect(try await restored.item(id).title == "v1") }
+        let objects = await household.base.allObjects
+        await #expect(throws: BandSyncError.self) { try await restored.sync() }
+        #expect(await household.base.allObjects == objects)
+        let renewed = try await household.takeOver(restored, as: UUID.random(using: &generator))
+        try await renewed.sync()
+        for id in ids { #expect(try await renewed.item(id).title == "v1") }
         try await b.sync()
         #expect(try await b.items().count == 7)
     }
 
+    /// The band changed between the read before the write and the write: a folder that went back just then (A1, or a
+    /// provider). Where the store refuses the write, the device reads what is there, one of its own older bands, and
+    /// writes again; where it keeps both, its own is beside the older one, which adds nothing. Something another life
+    /// of this device ID wrote there is another matter (`BandIdentityTests.twoAtOnce`).
     @Test("a lost compare-and-swap joins what is there and writes again; nothing is lost", arguments: [false, true])
     func ownConflict(_ keepBoth: Bool) async throws {
         let household = await H.make(2, conflicts: keepBoth ? .keepBoth : .refuse)
         let b = household.devices[1]
         let hostile = HostileBandTransport(base: household.base)
         let a = await household.device(SyncFixtures.deviceA, transport: hostile)
-        try await household.settle([a, b])
         var generator = SeededGenerator(seed: 0xC0_C0)
-        let mine = UUID.random(using: &generator)
-        var theirs = UUID.random(using: &generator)
-        let index = try await a.band(of: mine)
-        while try await a.band(of: theirs) != index { theirs = UUID.random(using: &generator) }
-        // A second installation under the same device ID (restored over itself) writes the same band meanwhile.
-        let row = try await a.keyring.sealItem(
-            Self.stampedLogin(theirs, title: "second installation", version: 40, device: a.deviceID))
-        let racing = try await a.signedBand(
-            index: index, counter: 500, records: [BandRecord(key: row.key, row: row, erasure: nil)])
+        let first = UUID.random(using: &generator)
+        let index = try await a.band(of: first)
+        try await a.save(Household.login(first, title: "older"))
+        try await household.settle([a, b])
         let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name
-        try await a.save(Household.login(mine, title: "first installation"))
-        await hostile.raceNextPut(name, with: racing)
+        let older = try #require(await household.base.allObjects[name])
+        try await a.edit(first) { $0.title = "newer" }
+        try await a.sync()
+
+        let second = try await H.id(inBand: index, of: a, using: &generator)
+        try await a.save(Household.login(second, title: "second"))
+        await hostile.raceNextPut(name, with: older)
         let report = try await a.sync()
-        #expect(report.lostCompareAndSwap == (keepBoth ? 0 : 1))
-        // On a file provider the conflict version shows up afterwards, and the owner folds it in at its next sync.
-        if keepBoth { #expect(try await a.sync().bandsWritten == [index]) }
-        #expect(try await a.state().counter > 500)
+        #expect(report.lostCompareAndSwap == (keepBoth ? 0 : 1) && report.bandsWritten == [index])
+        #expect(try await a.sync().bandsWritten.isEmpty)
         try await b.sync()
-        let items = try await b.items()
-        #expect(items[mine]?.title == "first installation" && items[theirs]?.title == "second installation")
-        #expect(await household.base.copies(of: name).isEmpty)
+        for items in [try await b.items(), try await household.newcomer().items] {
+            #expect(items[first]?.title == "newer" && items[second]?.title == "second")
+        }
         #expect(try await H.current(a) == H.current(b))
     }
 
@@ -1128,6 +1141,26 @@ struct BandSyncEngineTests {
         for id in ids { #expect(items[id] != nil) }
         #expect(try await H.current(a) == H.current(b))
     }
+
+    /// Every reader refuses such a row, so a band that held it would be this device's own junk, and its other records
+    /// would wait with it (§7.11, rule 3).
+    @Test("a row above the version ceiling stays here, named, and its band goes out without it")
+    func rowAboveTheCeiling() async throws {
+        let house = await H.make(1)
+        let device = house.devices[0]
+        var generator = SeededGenerator(seed: 0xCE11)
+        let first = try await device.save(H.login(H.randomID(using: &generator)))
+        let band = try await device.band(of: first.id)
+        var above = H.login(try await H.id(inBand: band, of: device, using: &generator))
+        above.version = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions).maximumVersion + 1
+        try await device.store.commit(StoreChange(upserts: [try await device.keyring.sealItem(above)]))
+        let report = try await device.sync()
+        #expect(report.rowsAboveCeiling == [RecordKey(recordID: above.id, kind: .item)])
+        #expect(report.bandsWritten.count == 32)
+        #expect(try await house.publishedBand(of: device, index: band)?.records.map(\.key.recordID) == [first.id])
+        #expect(try await device.sync().bandsWritten.isEmpty)
+        #expect(try await device.items()[above.id] != nil)
+    }
 }
 
 /// A band state store whose next save, once armed, fails: the app stopping before the save.
@@ -1144,8 +1177,8 @@ actor CrashingBandStateStore: BandStateStore {
         armed = true
     }
 
-    func loadBandState(vaultID: UUID) async throws -> BandSyncState? {
-        await base.loadBandState(vaultID: vaultID)
+    func loadBandState(vaultID: UUID, set: BandSet) async throws -> BandSyncState? {
+        await base.loadBandState(vaultID: vaultID, set: set)
     }
 
     func saveBandState(_ state: BandSyncState) async throws {
@@ -1184,14 +1217,12 @@ actor DeletionWatchingStore: RecordStore {
 /// `FakeSyncKeyring` whose band signatures are padded to `length` bytes: a keyring that signs longer than a band's
 /// container holds (review 8's note).
 private struct LongSignatureKeyring: BandKeyring {
-    let base: FakeSyncKeyring
+    let base: any BandKeyring
     let length: Int
 
-    func currentKeyID(vaultID: UUID) async throws -> UUID { try await base.currentKeyID(vaultID: vaultID) }
+    func bound() async -> any BandKeyring { LongSignatureKeyring(base: await base.bound(), length: length) }
 
-    func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
-        try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
-    }
+    func currentKeyID(vaultID: UUID) async throws -> UUID { try await base.currentKeyID(vaultID: vaultID) }
 
     func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
         try await base.sealBand(payload, context: context)
@@ -1210,7 +1241,6 @@ private struct LongSignatureKeyring: BandKeyring {
         try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
     }
 
-    func retiredAuthors(vaultID: UUID) async -> Set<UUID> { await base.retiredAuthors(vaultID: vaultID) }
-    func trustedAuthors(vaultID: UUID) async -> Set<UUID> { await base.trustedAuthors(vaultID: vaultID) }
-    func verificationEpoch(vaultID: UUID) async -> [UInt8] { await base.verificationEpoch(vaultID: vaultID) }
+    func trustedAuthors(vaultID: UUID) async throws -> BandTrust { try await base.trustedAuthors(vaultID: vaultID) }
+    func verificationEpoch(vaultID: UUID) async throws -> [UInt8] { try await base.verificationEpoch(vaultID: vaultID) }
 }

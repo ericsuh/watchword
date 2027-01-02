@@ -12,13 +12,12 @@ import WatchwordTestSupport
 /// shared (or the keyring had failed) between the engine's first question and that call (review K1-2).
 actor SwitchingBandKeyring: BandKeyring {
     enum Operation: String, Sendable, CaseIterable {
-        case verify, open, digest, seal
+        case verify, open, seal
     }
 
     let base: FakeSyncKeyring
+    private var pass: any BandKeyring
     private(set) var atStart: (any Error)?
-    /// How many `currentKeyID` calls answer before `atStart` does.
-    private var startPassing = 0
     private(set) var armed: Operation?
     private(set) var error: (any Error)?
     /// A stop for `verifyBand` over one band's copies only, after `passing` of them have verified.
@@ -28,11 +27,11 @@ actor SwitchingBandKeyring: BandKeyring {
 
     init(base: FakeSyncKeyring) {
         self.base = base
+        pass = base
     }
 
-    func answerAtStart(_ error: (any Error)?, afterPassing passing: Int = 0) {
+    func answerAtStart(_ error: (any Error)?) {
         atStart = error
-        startPassing = passing
     }
 
     func arm(_ operation: Operation?, with error: (any Error)? = nil) {
@@ -53,32 +52,30 @@ actor SwitchingBandKeyring: BandKeyring {
         if armed == operation, let error { throw error }
     }
 
-    func currentKeyID(vaultID: UUID) async throws -> UUID {
-        if let atStart {
-            guard startPassing > 0 else { throw atStart }
-            startPassing -= 1
-        }
-        return try await base.currentKeyID(vaultID: vaultID)
+    /// One engine, and so one pass, at a time.
+    func bound() async -> any BandKeyring {
+        pass = await base.bound()
+        return self
     }
 
-    func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
-        try check(.digest)
-        return try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+    func currentKeyID(vaultID: UUID) async throws -> UUID {
+        if let atStart { throw atStart }
+        return try await pass.currentKeyID(vaultID: vaultID)
     }
 
     func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
         try check(.seal)
-        return try await base.sealBand(payload, context: context)
+        return try await pass.sealBand(payload, context: context)
     }
 
     func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
         try check(.open)
         opened.append(envelope)
-        return try await base.openBand(envelope, context: context)
+        return try await pass.openBand(envelope, context: context)
     }
 
     func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
-        try await base.signBand(message, author: author)
+        try await pass.signBand(message, author: author)
     }
 
     func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
@@ -90,11 +87,7 @@ actor SwitchingBandKeyring: BandKeyring {
         try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
     }
 
-    func retiredAuthors(vaultID: UUID) async -> Set<UUID> {
-        await base.retiredAuthors(vaultID: vaultID)
-    }
-
-    func trustedAuthors(vaultID: UUID) async -> Set<UUID> {
+    func trustedAuthors(vaultID: UUID) async -> BandTrust {
         await base.trustedAuthors(vaultID: vaultID)
     }
 
@@ -153,6 +146,18 @@ struct StoppingMerger: BandRecordMerger {
         try await base.admit(record)
     }
 
+    func known(of device: UUID, in record: StoredRecord) async throws -> UInt64 {
+        try await base.known(of: device, in: record)
+    }
+
+    func known(of device: UUID, inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> UInt64 {
+        try await base.known(of: device, inErasure: summary, kind: kind)
+    }
+
+    func deleters(inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> Set<UUID> {
+        try await base.deleters(inErasure: summary, kind: kind)
+    }
+
     func erasureSummary(of record: StoredRecord) async throws -> [UInt8] {
         try await base.erasureSummary(of: record)
     }
@@ -173,6 +178,7 @@ struct SwitchingReader {
     let keyring: SwitchingBandKeyring
     let stop: MergerStop
     let store: InMemoryRecordStore
+    let stateStore: InMemoryBandStateStore
     let engine: BandSyncEngine
 
     var deviceID: UUID { BandHousehold.deviceIDs[1] }
@@ -186,13 +192,14 @@ struct SwitchingReader {
         let keyring = SwitchingBandKeyring(base: base)
         let stop = MergerStop()
         let store = InMemoryRecordStore()
+        let stateStore = InMemoryBandStateStore()
         var configuration = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions)
         configure(&configuration)
         let engine = BandSyncEngine(
-            vaultID: BandHousehold.vault, deviceID: deviceID, store: store, stateStore: InMemoryBandStateStore(),
+            vaultID: BandHousehold.vault, deviceID: deviceID, store: store, stateStore: stateStore,
             transport: household.base, keyring: keyring,
             merger: StoppingMerger(base: FakeItemMerger(keyring: base), stop: stop), configuration: configuration)
-        return SwitchingReader(keyring: keyring, stop: stop, store: store, engine: engine)
+        return SwitchingReader(keyring: keyring, stop: stop, store: store, stateStore: stateStore, engine: engine)
     }
 
     /// Saves an item as this reader's own unpublished write, at `version`.
@@ -247,28 +254,34 @@ struct BandKeyringStopTests {
     /// band in hand is refused, kept aside in the quarantine or remembered, so the next pass reads it again.
     @Test(
         "a vault not served from part-way through a pass defers the band: no refusal, quarantine or memory",
-        arguments: [SwitchingBandKeyring.Operation.verify, .open, .digest])
-    func stopPartWay(_ operation: SwitchingBandKeyring.Operation) async throws {
+        arguments: [SwitchingBandKeyring.Operation.verify, .open, nil])
+    func stopPartWay(_ operation: SwitchingBandKeyring.Operation?) async throws {
+        let label = operation?.rawValue ?? "the merger's admit"
         let (household, id) = try await Self.written(seed: 0xA2)
         let reader = await SwitchingReader.make(household)
-        await reader.keyring.arm(operation, with: SyncKeyringError.notPermitted(H.vault))
+        if let operation {
+            await reader.keyring.arm(operation, with: SyncKeyringError.notPermitted(H.vault))
+        } else {
+            await reader.stop.arm([id], with: SyncKeyringError.notPermitted(H.vault))
+        }
         let report = try await reader.engine.sync()
-        #expect(report.stoppedBy == .notPermitted(H.vault), "\(operation)")
-        #expect(report.rejected.isEmpty && report.recordsRefused.isEmpty, "\(operation)")
-        #expect(report.applied == 0 && report.bandsWritten.isEmpty, "\(operation)")
-        // Bands before the one in hand were joined and remembered (the empty ones, for the digest: only a band holding
-        // a record asks for one); the one in hand was not, and nothing is refused or kept aside.
+        #expect(report.stoppedBy == .notPermitted(H.vault), "\(label)")
+        #expect(report.rejected.isEmpty && report.recordsRefused.isEmpty, "\(label)")
+        #expect(report.applied == 0 && report.bandsWritten.isEmpty, "\(label)")
+        // Bands before the one in hand were joined and remembered (the empty ones, for the merger's call: only a band
+        // holding a record makes one); the one in hand was not, and nothing is refused or kept aside.
         let writer = household.devices[0]
         let held = BandLocation(vaultID: H.vault, device: writer.deviceID, index: try await writer.band(of: id)).name
         let state = try await reader.engine.currentState()
-        #expect(state.quarantine.isEmpty && state.refused.isEmpty, "\(operation)")
-        #expect(state.accepted[held] == nil, "\(operation)")
-        if operation != .digest { #expect(state.accepted.isEmpty && report.joined == 0, "\(operation)") }
+        #expect(state.quarantine.isEmpty && state.refused.isEmpty, "\(label)")
+        #expect(state.accepted[held] == nil, "\(label)")
+        if operation != nil { #expect(state.accepted.isEmpty && report.joined == 0, "\(label)") }
         #expect(await reader.store.record(RecordKey(recordID: id, kind: .item)) == nil)
 
         await reader.keyring.arm(nil)
+        await reader.stop.arm([], with: nil)
         let again = try await reader.engine.sync()
-        #expect(again.stoppedBy == nil && again.applied == 1, "\(operation)")
+        #expect(again.stoppedBy == nil && again.applied == 1, "\(label)")
         #expect(await reader.store.record(RecordKey(recordID: id, kind: .item)) != nil)
     }
 
@@ -344,8 +357,8 @@ struct BandKeyringStopTests {
         try await reader.engine.sync()
         let high = try #require(await reader.store.records(in: H.vault, kind: .item).map(\.version).max())
 
-        // One own band of the reader's, as a restore over itself could find it: `near` within the jump bound, `stop`
-        // brought within it by `near`, and `beyond` out of reach whatever is joined.
+        // One own band of the reader's, as it finds it once its rows alone were put back: `near` within the jump bound,
+        // `stop` brought within it by `near`, and `beyond` out of reach whatever is joined.
         let twin = await household.device(reader.deviceID)
         let index = try await twin.band(of: H.randomID(using: &generator))
         let near = try await H.id(inBand: index, of: twin, using: &generator)
@@ -361,6 +374,7 @@ struct BandKeyringStopTests {
         await household.base.tamper(
             BandLocation(vaultID: H.vault, device: reader.deviceID, index: index).name,
             contents: try await twin.signedBand(index: index, counter: counter, records: rows))
+        await household.wroteItself(reader.deviceID, in: reader.stateStore)
 
         await reader.stop.arm([stop], with: SyncKeyringError.notPermitted(H.vault))
         let report = try await reader.engine.sync()
@@ -410,6 +424,7 @@ struct BandKeyringStopTests {
         let location = BandLocation(vaultID: H.vault, device: reader.deviceID, index: index)
         let planted = try await twin.signedBand(index: index, counter: counter, records: rows)
         await household.base.tamper(location.name, contents: planted)
+        await household.wroteItself(reader.deviceID, in: reader.stateStore)
         /// Whether the band on the transport carries `beyond` and `other`, and its counter.
         func onTransport() async throws -> (carries: Bool, counter: UInt64) {
             let bytes = try #require(await household.base.allObjects[location.name])
@@ -434,6 +449,12 @@ struct BandKeyringStopTests {
         #expect(await household.base.allObjects[location.name] == planted, "the band is as it was")
 
         await reader.stop.arm([], with: nil)
+        // An edit of its own in the same band: the band holds all else this device would write there already.
+        let edit = try await H.id(inBand: index, of: twin, using: &generator)
+        try await reader.store.commit(
+            StoreChange(upserts: [
+                try await twin.keyring.sealItem(H.stampedLogin(edit, title: "own", version: 1, device: reader.deviceID))
+            ]))
         let again = try await reader.engine.sync()
         #expect(again.stoppedBy == nil && again.bandsWritten.contains(index))
         let stashed = Set(try await reader.engine.currentState().stash.keys.map(\.recordID))
@@ -443,9 +464,9 @@ struct BandKeyringStopTests {
         #expect(await reader.store.record(RecordKey(recordID: near, kind: .item)) != nil)
     }
 
-    /// One own band of `reader`'s, planted at `index` as a restore over itself could leave it (`stopWhileParking`'s
-    /// set-up): `near` within the jump bound (8 in these readers), `beyond` and `other` out of reach whatever is
-    /// joined, at a counter above the reader's.
+    /// One own band of `reader`'s, planted at `index` as it finds it once its rows alone were put back
+    /// (`stopWhileParking`'s set-up): `near` within the jump bound (8 in these readers), `beyond` and `other` out of
+    /// reach whatever is joined, at a counter above the reader's.
     struct PlantedOwnBand {
         let location: BandLocation
         let bytes: [UInt8]
@@ -473,6 +494,7 @@ struct BandKeyringStopTests {
         let location = BandLocation(vaultID: H.vault, device: reader.deviceID, index: index)
         let bytes = try await twin.signedBand(index: index, counter: counter, records: rows)
         await household.base.tamper(location.name, contents: bytes)
+        await household.wroteItself(reader.deviceID, in: reader.stateStore)
         return PlantedOwnBand(
             location: location, bytes: bytes, counter: counter, near: near, beyond: beyond, other: other)
     }
@@ -522,7 +544,7 @@ struct BandKeyringStopTests {
 
         await reader.stop.arm([], with: nil)
         let again = try await reader.engine.sync()
-        #expect(!again.locked && again.bandsWritten.contains(index))
+        #expect(!again.locked && again.bandsSettled.contains(index))
         let stashed = Set(try await reader.engine.currentState().stash.keys.map(\.recordID))
         #expect(stashed.isSuperset(of: [planted.beyond, planted.other]))
     }
@@ -606,10 +628,11 @@ struct BandKeyringStopTests {
         // Something new to fetch, so that a pass that went on after the stash would show it.
         let z = try await H.id(notIn: [index], of: m, using: &generator)
         try await m.save(Household.login(z, title: "written later"))
+        await household.wroteItself(m.deviceID, in: m.stateStore)
         try await m.sync()
 
         var schemas = BandTestClient.schemaVersions
-        schemas[.scanStatus] = 1
+        schemas[.scanStatus] = 1...1
         let stop = MergerStop()
         let upgraded = BandSyncEngine(
             vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore, transport: household.base,
@@ -733,33 +756,6 @@ struct BandKeyringStopTests {
         #expect(await reader.store.record(RecordKey(recordID: later, kind: .item)) != nil)
     }
 
-    /// Review K1-2, passed-over entries: a reader of the earlier version checks each entry it passes over (its band,
-    /// through the keyring's digest). The keyring's answer there ends the pass: nothing is kept for the carrier,
-    /// nothing is refused, and the band is not remembered, so the next sync reads it again.
-    @Test("a vault not served while checking a passed-over entry keeps, refuses and remembers nothing")
-    func stopInPassedOver() async throws {
-        let household = await H.make(1)
-        try await household.settle()
-        var generator = SeededGenerator(seed: 0xA6)
-        let m = await household.device(H.randomID(using: &generator))
-        let x = H.randomID(using: &generator)
-        let location = try await household.writeStatusBand(
-            [try await H.status([1], x, version: 1, by: m)], by: m, counter: 1)
-        let reader = await SwitchingReader.make(household)
-        await reader.keyring.arm(.digest, with: SyncKeyringError.notPermitted(H.vault))
-        let report = try await reader.engine.sync()
-        #expect(report.stoppedBy == .notPermitted(H.vault))
-        #expect(report.recordsRefused.isEmpty && report.rejected.isEmpty)
-        let state = try await reader.engine.currentState()
-        #expect(state.stash.isEmpty && state.quarantine.isEmpty && state.accepted[location.name] == nil)
-
-        await reader.keyring.arm(nil)
-        try await reader.engine.sync()
-        let after = try await reader.engine.currentState()
-        #expect(H.stashed(x, kind: .scanStatus, from: m.deviceID, in: after) == [1])
-        #expect(after.accepted[location.name] != nil)
-    }
-
     /// Review K1-2, publishing: the keyring's answer before the publish lists anything, while it joins the device's
     /// own band again, or when it seals the new band, writes nothing; the report says so and the sync does not throw.
     @Test(
@@ -780,11 +776,11 @@ struct BandKeyringStopTests {
         let report = try await reader.engine.publish()
         #expect(report.stoppedBy == .notPermitted(H.vault), "\(String(describing: operation))")
         #expect(report.bandsWritten.isEmpty, "\(String(describing: operation))")
-        // Review K3-6: a stop at the seal leaves the counter it reserved used, as `locked` there does; no band names
-        // it, so no reader's high water or floor moves. Every other stop reserves none.
+        // A counter is saved as used with the signature of what it is used for (§7.11, rule 7), so after the seal:
+        // no stop leaves one behind, a stop at the seal included.
         let after = try await reader.engine.currentState()
-        #expect(after.counter == before.counter + (operation == .seal ? 1 : 0), "\(String(describing: operation))")
-        #expect(after.ownCounters == before.ownCounters && after.ownTokens == before.ownTokens)
+        #expect(after.counter == before.counter, "\(String(describing: operation))")
+        #expect(after.ownFiles == before.ownFiles && after.tried == before.tried)
 
         await reader.keyring.arm(nil)
         await reader.keyring.answerAtStart(nil)
@@ -827,7 +823,7 @@ struct BandKeyringStopTests {
 
         let (household, id) = try await Self.written(seed: 0xA3)
         let reader = await SwitchingReader.make(household)
-        await reader.keyring.arm(.digest, with: ForeignKeyringFailure())
+        await reader.keyring.arm(.open, with: ForeignKeyringFailure())
         let report = try await reader.engine.sync()
         #expect(report.stoppedBy == .other)
         #expect(report.rejected.isEmpty && report.recordsRefused.isEmpty && report.applied == 0)
@@ -843,7 +839,7 @@ struct BandKeyringStopTests {
     /// refused, nor a record kept aside as one that does not open. Before the fix it was each of those, by call site.
     @Test(
         "a local storage failure in a keyring or merger call is thrown, never a stop, a refusal or a record kept aside",
-        arguments: [SwitchingBandKeyring.Operation.verify, .open, .digest, nil])
+        arguments: [SwitchingBandKeyring.Operation.verify, .open, nil])
     func storageFailureIsFatal(_ operation: SwitchingBandKeyring.Operation?) async throws {
         #expect(BandSyncEngine.isFatal(LocalStoreFailure()))
         #expect(!BandSyncEngine.endsPass(LocalStoreFailure()))
@@ -893,19 +889,15 @@ struct BandKeyringStopTests {
     enum KeyQuestion: String, CaseIterable, Sendable {
         /// A pull's first question, before anything is listed.
         case first
-        /// A pull's question again, at the start of a join (`askCurrentKey`).
-        case partWay
         /// A publish's first question.
         case publish
     }
 
     /// Review K6-6. Threat: none; a keyring outside its port's contract that answers the question for the vault's
-    /// current key with an answer the port does not give to it (`authenticationFailed`: no bytes are in hand to fail),
-    /// first or only once a pull has begun. The three places the question is asked had three rules for one answer: the
-    /// pull's first question and the publish's threw it out of the sync, and the pull's later question read it as "no
-    /// key yet" and fetched and joined on, placing nothing. It is now the keyring's failure wherever it is asked
-    /// (`aboutTheCurrentKey`), a stop reported as `.other`, with nothing listed (first), fetched (part-way) or written
-    /// (publish), and the next sync completes.
+    /// current key with an answer the port does not give to it (`authenticationFailed`: no bytes are in hand to fail).
+    /// It is the keyring's failure where a pull asks and where a publish does (`currentKey`), a stop reported as
+    /// `.other`, never thrown out of the sync nor read as "no key yet", with nothing listed or written, and the next
+    /// sync completes.
     @Test(
         "an answer the port does not give about the current key stops the pass, wherever the key is asked",
         arguments: KeyQuestion.allCases)
@@ -919,11 +911,6 @@ struct BandKeyringStopTests {
             let report = try await reader.engine.sync()
             #expect(report.stoppedBy == .other && !report.locked, "\(label)")
             #expect(report.listed == 0 && report.fetched == 0, "\(label)")
-        case .partWay:
-            await reader.keyring.answerAtStart(SyncKeyringError.authenticationFailed, afterPassing: 1)
-            let report = try await reader.engine.sync()
-            #expect(report.stoppedBy == .other && !report.locked, "\(label)")
-            #expect(report.listed > 0 && report.fetched == 0 && report.applied == 0, "\(label)")
         case .publish:
             try await reader.engine.sync()
             var generator = SeededGenerator(seed: 0xB5)
@@ -958,6 +945,18 @@ private struct EpochMerger: BandRecordMerger {
 
     func admit(_ record: StoredRecord) async throws {
         try await base.admit(record)
+    }
+
+    func known(of device: UUID, in record: StoredRecord) async throws -> UInt64 {
+        try await base.known(of: device, in: record)
+    }
+
+    func known(of device: UUID, inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> UInt64 {
+        try await base.known(of: device, inErasure: summary, kind: kind)
+    }
+
+    func deleters(inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> Set<UUID> {
+        try await base.deleters(inErasure: summary, kind: kind)
     }
 
     func erasureSummary(of record: StoredRecord) async throws -> [UInt8] {
@@ -1009,8 +1008,8 @@ struct KindRoutingAdmissionEpochTests {
     func epochFollowsTheRoutedMergers() async {
         let keys = FakeAccountKeys()
         let item = FakeItemMerger(keyring: FakeSyncKeyring(deviceID: UUID(), keys: keys))
-        func routing(_ itemEpoch: [UInt8], _ scanEpoch: [UInt8]) -> KindRoutingMerger {
-            KindRoutingMerger([
+        func routing(_ itemEpoch: [UInt8], _ scanEpoch: [UInt8]) -> KindRoutingBandMerger {
+            KindRoutingBandMerger([
                 .item: EpochMerger(base: item, epoch: itemEpoch),
                 .scanStatus: EpochMerger(base: item, epoch: scanEpoch),
             ])
@@ -1037,10 +1036,10 @@ struct KindRoutingAdmissionEpochTests {
         let length = UInt32(itemEpoch.count)
         let prefix = (0..<4).map { UInt8(truncatingIfNeeded: length >> (24 - 8 * $0)) }
         #expect(itemEpoch.count > 8, "the codec's admission, not a one-byte constant")
-        #expect(await KindRoutingMerger([.item: item]).admissionEpoch == [first] + prefix + itemEpoch)
+        #expect(await KindRoutingBandMerger([.item: item]).admissionEpoch == [first] + prefix + itemEpoch)
         #expect(await KindRoutingMerger([.item: LogOnlyMerger(base: item)]).admissionEpoch == [first, 0, 0, 0, 0])
         // The port's answer, not a cast's: a merger that is no `BandRecordMerger` and has something to say is heard.
-        let nested = await KindRoutingMerger([.item: routing([0x01], [])]).admissionEpoch
+        let nested = await KindRoutingBandMerger([.item: routing([0x01], [])]).admissionEpoch
         #expect(nested == [first, 0, 0, 0, 11] + epochOf([0x01]) + [second, 0, 0, 0, 0])
     }
 }

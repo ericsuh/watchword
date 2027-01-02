@@ -42,7 +42,8 @@ extension BandHousehold {
     }
 
     /// Writes `device`'s band holding `rows` (all of one band) at `counter`, as that device would write it: a later
-    /// band, a second installation's write at the same counter, or a copy A1 serves again.
+    /// band, one of this installation's own from before its rows were put back, or a copy A1 serves again. `device`'s
+    /// state names it as its own write (`wroteItself`), or it would stop at it.
     @discardableResult
     public func writeStatusBand(_ rows: [StoredRecord], by device: BandTestClient, counter: UInt64) async throws
         -> BandLocation
@@ -54,18 +55,22 @@ extension BandHousehold {
             contents: try await device.signedBand(
                 index: index, counter: counter,
                 records: rows.map { BandRecord(key: Self.statusKey($0.recordID), row: $0, erasure: nil) }))
+        await wroteItself(device.deviceID, in: device.stateStore)
         return location
     }
 
     /// What `client`'s band `index` holds on the transport now, opened as any reader would open it, with `kinds` as the
-    /// record kinds read (the rest are passed over): `nil` where nothing is there.
+    /// record kinds read (the rest are passed over): `nil` where nothing is there, or, with `keyID`, where it is under
+    /// another key.
     public func publishedBand(
-        of client: BandTestClient, index: Int, kinds: Set<EnvelopeKind> = [.item, .scanStatus]
+        of client: BandTestClient, index: Int, under keyID: UUID? = nil,
+        kinds: Set<EnvelopeKind> = [.item, .scanStatus]
     ) async throws -> BandPayload? {
         let location = BandLocation(vaultID: Self.vault, device: client.deviceID, index: index)
         guard let bytes = await base.allObjects[location.name] else { return nil }
         let object = try BandObject.parse(bytes)
         let header = try EnvelopeHeader.parse(object.envelope, expecting: .syncBand).header
+        guard keyID == nil || header.keyID == keyID else { return nil }
         let plaintext = try await client.keyring.openBand(
             object.envelope,
             context: location.envelopeContext(keyID: header.keyID, bandCount: object.bandCount, counter: object.counter)
@@ -104,7 +109,7 @@ extension BandHousehold {
         configure: (inout BandSyncConfiguration) -> Void = { _ in }
     ) -> BandSyncEngine {
         var schemas = BandTestClient.schemaVersions
-        if carrying { schemas[.scanStatus] = 1 }
+        if carrying { schemas[.scanStatus] = 1...1 }
         var configuration = BandSyncConfiguration(schemaVersions: schemas, bandCount: client.bandCount)
         configure(&configuration)
         let merger: any BandRecordMerger =
@@ -140,6 +145,18 @@ public struct SwitchableStatusMerger: BandRecordMerger {
 
     public func admit(_ record: StoredRecord) async throws {
         try await base.admit(record)
+    }
+
+    public func known(of device: UUID, in record: StoredRecord) async throws -> UInt64 {
+        try await base.known(of: device, in: record)
+    }
+
+    public func known(of device: UUID, inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> UInt64 {
+        try await base.known(of: device, inErasure: summary, kind: kind)
+    }
+
+    public func deleters(inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> Set<UUID> {
+        try await base.deleters(inErasure: summary, kind: kind)
     }
 
     public func erasureSummary(of record: StoredRecord) async throws -> [UInt8] {

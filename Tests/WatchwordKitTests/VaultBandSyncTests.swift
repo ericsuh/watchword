@@ -20,7 +20,7 @@ extension BandKeyringPair {
             vaultID: vaultID, deviceID: deviceID, store: vault.store, stateStore: InMemoryBandStateStore(),
             transport: transport, keyring: VaultBandKeyring(session: vault.session),
             merger: ItemRecordMerger(sealer: adapter, deviceID: deviceID),
-            configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]))
+            configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersions]))
     }
 }
 
@@ -80,8 +80,7 @@ struct VaultBandSyncTests {
         try await engine.sync()
         let keyID = try await pair.keyringA.currentKeyID(vaultID: pair.vaultID)
         let index = BandFormat.band(
-            ofDigest: try await pair.keyringA.bandDigest(of: saved.id, vaultID: pair.vaultID, keyID: keyID),
-            bandCount: BandFormat.defaultBandCount)
+            of: saved.id, vaultID: pair.vaultID, bandCount: BandFormat.defaultBandCount)
         let location = BandLocation(vaultID: pair.vaultID, device: deviceA, index: index)
         /// The band at `location` as `transport` holds it, verified by B and opened: its length and its plaintext.
         func read(_ transport: InMemoryBandTransport) async throws -> (length: Int, plaintext: [UInt8]) {
@@ -94,14 +93,16 @@ struct VaultBandSyncTests {
                 keyID: keyID, bandCount: object.bandCount, counter: object.counter)
             return (bytes.count, try await pair.keyringB.openBand(object.envelope, context: context))
         }
-        let measured = try await read(measuring).plaintext
+        // What the band holds, without the zero bytes up to the next step: at the limit there is no room for those.
+        let allowed: Set<EnvelopeKind> = [.item]
+        let measured = try BandPayload.parse(try await read(measuring).plaintext, allowedKinds: allowed).encoded()
         let atMax = location.envelopeContext(keyID: keyID, bandCount: BandFormat.defaultBandCount, counter: .max)
         let overhead =
             BandObject.containerLength + BandObject.maximumSignatureLength + EnvelopeHeader.fixedPrefixLength
             + atMax.canonicalAAD().count + Envelope.tagLength
 
         for limit in [measured.count + overhead, measured.count + overhead - 1] {
-            var configuration = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion])
+            var configuration = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersions])
             configuration.maximumBandLength = limit
             let transport = InMemoryBandTransport()
             let fresh = BandSyncEngine(
@@ -118,6 +119,53 @@ struct VaultBandSyncTests {
                 #expect(!report.bandsWritten.contains(index) && report.ownBandsTooLarge == [location])
                 #expect(await transport.allObjects[location.name] == nil)
             }
+        }
+    }
+
+    /// `row` one version on, as a build that writes the next schema version would have named it. It does not decrypt,
+    /// which no reader gets to find out: the context is compared first.
+    private static func rowOfALaterBuild(_ row: StoredRecord) throws -> StoredRecord {
+        let (header, offset) = try EnvelopeHeader.parse(row.envelope, expecting: row.kind)
+        let context = EnvelopeContext(
+            recordID: row.recordID, vaultID: row.vaultID, schemaVersion: 2, kind: row.kind, keyID: row.keyID,
+            recordVersion: row.version + 1)
+        var later = row
+        later.version = context.recordVersion
+        later.envelope = try Envelope(
+            header: EnvelopeHeader(
+                kind: row.kind, keyID: row.keyID, nonce: header.nonce, aad: context.canonicalAAD()),
+            ciphertext: Array(row.envelope[offset...])
+        ).serialized()
+        return later
+    }
+
+    /// The app was put back to an older version (docs/02-architecture.md §7.5): a newer one wrote the row in the store.
+    @Test("a stored row of a later version is neither merged over nor erased, and the report asks for an update")
+    func laterRow() async throws {
+        for deleting in [false, true] {
+            let pair = try await BandKeyringPair.make()
+            let bands = InMemoryBandTransport()
+            let engineA = try await BandKeyringPair.bandEngine(pair.a, vaultID: pair.vaultID, transport: bands)
+            let engineB = try await BandKeyringPair.bandEngine(pair.b, vaultID: pair.vaultID, transport: bands)
+            let saved = try await pair.a.session.save(Self.item(pair.vaultID, "Bank"))
+            try await engineA.sync()
+            try await engineB.sync()
+            let key = RecordKey(recordID: saved.id, kind: .item)
+            let row = try #require(try await pair.b.store.record(key))
+            let later = try Self.rowOfALaterBuild(row)
+            try await pair.b.store.commit(StoreChange(upserts: [later]))
+
+            if deleting {
+                try await engineA.erase(key)
+            } else {
+                var edited = saved
+                edited.title = "Bank (joint)"
+                try await pair.a.session.save(edited)
+            }
+            try await engineA.sync()
+            let report = try await engineB.sync()
+            #expect(report.requiresNewerVersion && report.applied == 0, "\(deleting)")
+            #expect(try await pair.b.store.record(key) == later, "\(deleting)")
         }
     }
 

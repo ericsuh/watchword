@@ -4,25 +4,16 @@ import WatchwordStore
 import WatchwordSync
 
 /// The band keyring over the fakes' keyed checksum (docs/adr/0011-state-based-sync.md, "Prototype plan"): not
-/// cryptography, so that the band engine runs under `swift test` on Linux. The band digest is `FakeMAC` under a key
-/// derived from the vault key, the vault and the key ID, standing in for the ADR's HMAC-SHA256 under an HKDF-derived
-/// band key; phase 2's production keyring is pinned against Python `hmac` vectors, not against this.
+/// cryptography, so that the band engine runs under `swift test` on Linux.
 extension FakeSyncKeyring: BandKeyring {
-    static let bandDigestLabel = Array("WW-sync-band-v1".utf8)
     static let bandSignatureLabel = Array("WW-sync-band-signature".utf8)
+
+    public func bound() async -> any BandKeyring { BoundFakeBandKeyring(base: self, lockCount: lockCount) }
 
     public func currentKeyID(vaultID: UUID) async throws -> UUID {
         guard !isLocked else { throw SyncKeyringError.locked }
         guard let (keyID, _) = await keys.current(vaultID: vaultID) else { throw SyncKeyringError.unknownKey(vaultID) }
         return keyID
-    }
-
-    public func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
-        guard !isLocked else { throw SyncKeyringError.locked }
-        guard let key = await keys.key(vaultID: vaultID, keyID: keyID) else { throw SyncKeyringError.unknownKey(keyID) }
-        let bandKey = FakeMAC.tag(
-            key: key, message: Self.bandDigestLabel + vaultID.byteArray + keyID.byteArray, length: 32)
-        return FakeMAC.tag(key: bandKey, message: recordID.byteArray, length: 8).reduce(0) { $0 << 8 | UInt64($1) }
     }
 
     public func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
@@ -46,25 +37,67 @@ extension FakeSyncKeyring: BandKeyring {
     }
 
     public func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
-        guard let secret = await keys.secret(device: author) else { throw SyncKeyringError.untrustedAuthor(author) }
+        guard await keys.bandTrust().devices[author] != nil, let secret = await keys.secret(device: author) else {
+            throw SyncKeyringError.untrustedAuthor(author)
+        }
         guard FakeMAC.tag(key: secret, message: Self.bandSignatureLabel + message, length: 64) == signature else {
             throw SyncKeyringError.authenticationFailed
         }
     }
 
-    /// The devices whose signatures verify now: the registry's devices, registered and not revoked.
-    public func trustedAuthors(vaultID: UUID) async -> Set<UUID> {
-        await keys.trustedDevices()
+    /// The devices whose signatures verify now, each with its account, and the accounts a test made unreadable or
+    /// disputed (`FakeAccountKeys.bandTrust`).
+    public func trustedAuthors(vaultID: UUID) async -> BandTrust {
+        await keys.bandTrust()
     }
 
-    /// The trusted devices, the retired ones and the vault's key IDs, each sorted: what a band is checked against.
+    /// The counted devices, the retired ones and the vault's key IDs, each sorted: what a band is checked against.
     public func verificationEpoch(vaultID: UUID) async -> [UInt8] {
         func bytes(_ ids: Set<UUID>) -> [UInt8] {
             ids.sorted { $0.precedes($1) }.flatMap(\.byteArray) + [0xFF]
         }
-        return bytes(await keys.trustedDevices()) + bytes(await keys.retiredDevices())
+        return bytes(Set(await keys.bandTrust().devices.keys)) + bytes(await keys.retiredDevices())
             + bytes(await keys.keyIDs(vaultID: vaultID))
     }
+}
+
+/// `FakeSyncKeyring` bound to one unlock: once it has locked again, every key operation is `locked`, an unlock since or
+/// not.
+struct BoundFakeBandKeyring: BandKeyring {
+    let base: FakeSyncKeyring
+    let lockCount: Int
+
+    func bound() async -> any BandKeyring { self }
+
+    private func bound<T: Sendable>(_ operation: () async throws -> T) async throws -> T {
+        guard await base.lockCount == lockCount else { throw SyncKeyringError.locked }
+        let answer = try await operation()
+        guard await base.lockCount == lockCount else { throw SyncKeyringError.locked }
+        return answer
+    }
+
+    func currentKeyID(vaultID: UUID) async throws -> UUID {
+        try await bound { try await base.currentKeyID(vaultID: vaultID) }
+    }
+
+    func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await bound { try await base.sealBand(payload, context: context) }
+    }
+
+    func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await bound { try await base.openBand(envelope, context: context) }
+    }
+
+    func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
+        try await bound { try await base.signBand(message, author: author) }
+    }
+
+    func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
+        try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
+    }
+
+    func trustedAuthors(vaultID: UUID) async -> BandTrust { await base.trustedAuthors(vaultID: vaultID) }
+    func verificationEpoch(vaultID: UUID) async -> [UInt8] { await base.verificationEpoch(vaultID: vaultID) }
 }
 
 /// A band keyring whose registry has not yet heard of some devices: their bands are not listed, and their signatures
@@ -73,6 +106,7 @@ extension FakeSyncKeyring: BandKeyring {
 /// `BandKeyring.verificationEpoch` requires of every keyring whose trusted registry entries change (review finding N4).
 public actor GatedBandKeyring: BandKeyring {
     public let base: FakeSyncKeyring
+    private var pass: any BandKeyring
     public private(set) var untrusted: Set<UUID>
     /// Whether the untrusted devices are listed all the same: a registry that moved between a sync's listing and its
     /// verification, so that a listed band's author is one the verification does not know.
@@ -80,6 +114,7 @@ public actor GatedBandKeyring: BandKeyring {
 
     public init(base: FakeSyncKeyring, untrusted: Set<UUID>, listsUntrusted: Bool = false) {
         self.base = base
+        pass = base
         self.untrusted = untrusted
         self.listsUntrusted = listsUntrusted
     }
@@ -88,24 +123,26 @@ public actor GatedBandKeyring: BandKeyring {
         untrusted.remove(device)
     }
 
-    public func currentKeyID(vaultID: UUID) async throws -> UUID {
-        try await base.currentKeyID(vaultID: vaultID)
+    /// One engine, and so one pass, at a time.
+    public func bound() async -> any BandKeyring {
+        pass = await base.bound()
+        return self
     }
 
-    public func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
-        try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+    public func currentKeyID(vaultID: UUID) async throws -> UUID {
+        try await pass.currentKeyID(vaultID: vaultID)
     }
 
     public func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
-        try await base.sealBand(payload, context: context)
+        try await pass.sealBand(payload, context: context)
     }
 
     public func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
-        try await base.openBand(envelope, context: context)
+        try await pass.openBand(envelope, context: context)
     }
 
     public func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
-        try await base.signBand(message, author: author)
+        try await pass.signBand(message, author: author)
     }
 
     public func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
@@ -113,14 +150,11 @@ public actor GatedBandKeyring: BandKeyring {
         try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
     }
 
-    public func retiredAuthors(vaultID: UUID) async -> Set<UUID> {
-        await base.retiredAuthors(vaultID: vaultID)
-    }
-
     /// The base's trusted devices less those this registry has not heard of yet (unless `listsUntrusted`).
-    public func trustedAuthors(vaultID: UUID) async -> Set<UUID> {
-        let trusted = await base.trustedAuthors(vaultID: vaultID)
-        return listsUntrusted ? trusted : trusted.subtracting(untrusted)
+    public func trustedAuthors(vaultID: UUID) async -> BandTrust {
+        var trust = await base.trustedAuthors(vaultID: vaultID)
+        if !listsUntrusted { trust.devices = trust.devices.filter { !untrusted.contains($0.key) } }
+        return trust
     }
 
     public func verificationEpoch(vaultID: UUID) async -> [UInt8] {
@@ -135,13 +169,15 @@ public actor GatedBandKeyring: BandKeyring {
 /// relation to the cap at that scale, so that a test exercises the production pairing of a limit and a sealer that
 /// refuses past the cap, which a fake that seals anything never meets.
 public struct CappedBandKeyring: BandKeyring {
-    public let base: FakeSyncKeyring
+    public let base: any BandKeyring
     public let cap: Int
 
-    public init(base: FakeSyncKeyring, cap: Int) {
+    public init(base: any BandKeyring, cap: Int) {
         self.base = base
         self.cap = cap
     }
+
+    public func bound() async -> any BandKeyring { CappedBandKeyring(base: await base.bound(), cap: cap) }
 
     /// The band limit that stands to `cap` as the default `maximumBandLength` stands to `Envelope.maximumLength`.
     public static func maximumBandLength(forCap cap: Int) -> Int {
@@ -149,10 +185,6 @@ public struct CappedBandKeyring: BandKeyring {
     }
 
     public func currentKeyID(vaultID: UUID) async throws -> UUID { try await base.currentKeyID(vaultID: vaultID) }
-
-    public func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
-        try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
-    }
 
     public func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
         let sealed = try await base.sealBand(payload, context: context)
@@ -172,89 +204,12 @@ public struct CappedBandKeyring: BandKeyring {
         try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
     }
 
-    public func retiredAuthors(vaultID: UUID) async -> Set<UUID> { await base.retiredAuthors(vaultID: vaultID) }
-    public func trustedAuthors(vaultID: UUID) async -> Set<UUID> { await base.trustedAuthors(vaultID: vaultID) }
-    public func verificationEpoch(vaultID: UUID) async -> [UInt8] { await base.verificationEpoch(vaultID: vaultID) }
-}
-
-/// `FakeSyncKeyring` whose band digest of one chosen record fails, a set number of times, at whichever step of a sync
-/// asks for it first (review findings R11-2, R11-5): with `.lock`, the vault locks there (the base locks, and stays
-/// locked until the test unlocks it); with `.unclassified`, the call throws an error of a type the engine does not
-/// know, as a phase 2 keyring's own failure might; with `.unknownKey`, the call answers that the keyring does not hold
-/// the key (`SyncKeyringError.unknownKey`, which the port names: a deferral); with `.authenticationFailed`, the call
-/// throws an error the engine takes for the bytes' own elsewhere (review K6-3); with `.mergeFailed`, an error of a type
-/// the engine knows that is neither a stop, a deferral nor the bytes' (review K7-1); with `.aboveCeiling`, the one
-/// error the engine takes for the bytes' alone (review K9-1). An engine made for the test has cached no band, so the
-/// first step that places the record is the one that meets the failure.
-public actor DigestTripKeyring: BandKeyring {
-    public enum Trip: Sendable {
-        case lock
-        case unclassified
-        case unknownKey
-        /// `SyncKeyringError.authenticationFailed`: an error of a type the engine takes, from a record or a band, for
-        /// the bytes' own (`isIntrinsic`). K5-1's answer for a key held for another vault, which the band checks take
-        /// for the keyring's failure, a stop, since the band has opened under that key (`checkedBand`, review K9's
-        /// residual).
-        case authenticationFailed
-        /// `BandRejectionReason.mergeFailed` for the record: an error of a type the engine knows that is neither a
-        /// stop, a deferral nor the bytes' (`isIntrinsic`), from a keyring outside its port's contract. At `checkBand`
-        /// it reached the record loop's catch-all not opened until the merge of PR #24's round 20; it is a stop now
-        /// (`checkedBand`), so no port reaches that branch.
-        case mergeFailed
-        /// `BandRejectionReason.versionAboveCeiling` for the record: the one error of the bytes' alone
-        /// (`BandSyncEngine.refusesTheEntry`), which only the entry's own check makes, here from a keyring outside its
-        /// port's contract at `checkBand`, where it is a stop (`checkedBand`) and takes nothing out of a slot (review
-        /// K9-1).
-        case aboveCeiling
+    public func trustedAuthors(vaultID: UUID) async throws -> BandTrust {
+        try await base.trustedAuthors(vaultID: vaultID)
     }
-
-    /// The error `.unclassified` throws: neither a deferral, nor a failure of the bytes, nor storage.
-    public struct Unclassified: Error, Equatable {}
-
-    public let base: FakeSyncKeyring
-    private var armed: (recordID: UUID, trip: Trip, remaining: Int)?
-
-    public init(base: FakeSyncKeyring) { self.base = base }
-
-    /// Makes the next `times` digests of `recordID` fail with `trip`.
-    public func arm(_ recordID: UUID, _ trip: Trip, times: Int = 1) { armed = (recordID, trip, times) }
-
-    public func currentKeyID(vaultID: UUID) async throws -> UUID { try await base.currentKeyID(vaultID: vaultID) }
-
-    public func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
-        if let armed, armed.recordID == recordID, armed.remaining > 0 {
-            self.armed?.remaining -= 1
-            switch armed.trip {
-            case .lock: await base.lock()
-            case .unclassified: throw Unclassified()
-            case .unknownKey: throw SyncKeyringError.unknownKey(keyID)
-            case .authenticationFailed: throw SyncKeyringError.authenticationFailed
-            case .mergeFailed: throw BandRejectionReason.mergeFailed(recordID)
-            case .aboveCeiling: throw BandRejectionReason.versionAboveCeiling(recordID)
-            }
-        }
-        return try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+    public func verificationEpoch(vaultID: UUID) async throws -> [UInt8] {
+        try await base.verificationEpoch(vaultID: vaultID)
     }
-
-    public func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
-        try await base.sealBand(payload, context: context)
-    }
-
-    public func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
-        try await base.openBand(envelope, context: context)
-    }
-
-    public func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
-        try await base.signBand(message, author: author)
-    }
-
-    public func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
-        try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
-    }
-
-    public func retiredAuthors(vaultID: UUID) async -> Set<UUID> { await base.retiredAuthors(vaultID: vaultID) }
-    public func trustedAuthors(vaultID: UUID) async -> Set<UUID> { await base.trustedAuthors(vaultID: vaultID) }
-    public func verificationEpoch(vaultID: UUID) async -> [UInt8] { await base.verificationEpoch(vaultID: vaultID) }
 }
 
 /// Which records' merges fail until healed: a merge the reader cannot complete (`ItemMergeError.resultNotSealable`, the
@@ -300,6 +255,18 @@ public struct SwitchableBandMerger: BandRecordMerger {
 
     public func admit(_ record: StoredRecord) async throws {
         try await base.admit(record)
+    }
+
+    public func known(of device: UUID, in record: StoredRecord) async throws -> UInt64 {
+        try await base.known(of: device, in: record)
+    }
+
+    public func known(of device: UUID, inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> UInt64 {
+        try await base.known(of: device, inErasure: summary, kind: kind)
+    }
+
+    public func deleters(inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> Set<UUID> {
+        try await base.deleters(inErasure: summary, kind: kind)
     }
 
     public func erasureSummary(of record: StoredRecord) async throws -> [UInt8] {
@@ -348,8 +315,7 @@ public struct StatusJoinMerger: BandRecordMerger {
 
     /// The item merger's: the fake's scan-status opener (`openRecord` at schema 1) has no limit or rule that differs
     /// between the versions a test plays, so it adds nothing; a test that upgrades admission wraps this merger
-    /// (`UnopenedStatusMerger`). Phase 2's `KindRoutingMerger` combines each kind's
-    /// (`BandRecordMerger.admissionEpoch`).
+    /// (`UnopenedStatusMerger`). In production `KindRoutingBandMerger` combines each kind's.
     public var admissionEpoch: [UInt8] { get async { await base.admissionEpoch } }
 
     public func admit(_ record: StoredRecord) async throws {
@@ -361,6 +327,20 @@ public struct StatusJoinMerger: BandRecordMerger {
             // held for another vault (review finding R10-2).
             throw BandAdmissionError.doesNotOpen(record.recordID)
         }
+    }
+
+    /// An observation names no device, so a record says only whose write it is.
+    public func known(of device: UUID, in record: StoredRecord) async throws -> UInt64 {
+        guard record.kind == .scanStatus else { return try await base.known(of: device, in: record) }
+        return record.deviceID == device ? record.version : 0
+    }
+
+    public func known(of device: UUID, inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> UInt64 {
+        kind == .scanStatus ? 0 : try await base.known(of: device, inErasure: summary, kind: kind)
+    }
+
+    public func deleters(inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> Set<UUID> {
+        kind == .scanStatus ? [] : try await base.deleters(inErasure: summary, kind: kind)
     }
 
     public func erasureSummary(of record: StoredRecord) async throws -> [UInt8] {
@@ -399,7 +379,7 @@ extension BandHousehold {
         let store = InMemoryRecordStore()
         let keyring = FakeSyncKeyring(deviceID: id, keys: keys)
         var schemas = BandTestClient.schemaVersions
-        schemas[.scanStatus] = 1
+        schemas[.scanStatus] = 1...1
         let engine = BandSyncEngine(
             vaultID: Self.vault, deviceID: id, store: store, stateStore: InMemoryBandStateStore(), transport: base,
             keyring: keyring, merger: StatusJoinMerger(keyring: keyring),

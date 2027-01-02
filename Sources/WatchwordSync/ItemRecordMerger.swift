@@ -59,7 +59,7 @@ public enum ItemMergeError: Error, Equatable, Sendable {
     /// limit (SEC9), which the join of two versions that each fit can be. Nothing is wrong with either version, so
     /// this is not a reason to distrust the object that carried the remote one (docs/10-sync-correctness.md §8, Y37).
     case resultNotSealable(UUID)
-    /// The join of two erasure summaries is longer than a tombstone may carry (`SyncPayload.maximumErasureLength`).
+    /// The join of two erasure summaries is longer than a tombstone may carry (`RecordFormat.maximumErasureLength`).
     case summaryTooLarge(Int)
 }
 
@@ -123,7 +123,7 @@ public struct ItemRecordMerger: RecordMerger {
 
     /// What this device had seen of the item when it erased it, and the row it erased (`ItemErasure`).
     ///
-    /// At most `SyncPayload.maximumErasureLength` bytes, as the port requires: every reader refuses a segment whose
+    /// At most `RecordFormat.maximumErasureLength` bytes, as the port requires: every reader refuses a segment whose
     /// tombstone carries more, and a refused segment stops its author's whole stream. An item's clock is a writer's
     /// claim and can name thousands of devices (it cannot be truncated: docs/10-sync-correctness.md §6), so a
     /// summary that would not fit says instead that this device had seen *nothing* (review finding Y36). That erases
@@ -134,7 +134,7 @@ public struct ItemRecordMerger: RecordMerger {
         let seen = ItemMerge.effectiveClock(item, origin: Self.origin(record))
         let summary = try ItemErasure(seen: seen, row: record.version, device: deviceID, date: item.modifiedAt)
             .summary()
-        guard summary.count > SyncPayload.maximumErasureLength else { return summary }
+        guard summary.count > RecordFormat.maximumErasureLength else { return summary }
         return try ItemErasure(seen: VersionVector(), row: record.version, device: deviceID, date: item.modifiedAt)
             .summary()
     }
@@ -166,11 +166,11 @@ public struct ItemRecordMerger: RecordMerger {
 
     /// Every erasure either summary holds (`ItemErasures`): set union, in one canonical encoding. A summary that does
     /// not decode is a deletion that had seen nothing. Throws when the join would not fit in a tombstone
-    /// (`SyncPayload.maximumErasureLength`), since a snapshot carries it and every reader would refuse that snapshot;
+    /// (`RecordFormat.maximumErasureLength`), since a snapshot carries it and every reader would refuse that snapshot;
     /// the engine then keeps the erasure with the later stamp, which erases no more than the join would.
     public func joinErasureSummaries(_ first: [UInt8], _ second: [UInt8], kind: EnvelopeKind) async throws -> [UInt8] {
         let joined = try ItemErasures(summary: first).joined(ItemErasures(summary: second)).summary()
-        guard joined.count <= SyncPayload.maximumErasureLength else {
+        guard joined.count <= RecordFormat.maximumErasureLength else {
             throw ItemMergeError.summaryTooLarge(joined.count)
         }
         return joined

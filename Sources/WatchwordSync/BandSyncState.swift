@@ -279,7 +279,7 @@ public struct BandStash: Hashable, Sendable, Sequence {
     }
 }
 
-/// What the band engine keeps between syncs for one vault (docs/adr/0011-state-based-sync.md, "Retired bands",
+/// What the band engine keeps between syncs for one vault and set (docs/adr/0011-state-based-sync.md, "Retired bands",
 /// "Rollback", "Withholding"). Prototype phase 1: kept in memory (`InMemoryBandStateStore`); phase 2 persists it,
 /// signed, as the log's state is (`SyncState.authenticator`), and moves `counter` to a `ThisDeviceOnly` Keychain
 /// reservation taken in blocks, out of a rolled-back file's reach.
@@ -290,21 +290,31 @@ public struct BandStash: Hashable, Sendable, Sequence {
 /// which are part of the joined state, as `SyncState.erasures` is today.
 public struct BandSyncState: Sendable, Hashable {
     public var vaultID: UUID
+    /// The set of bands this is the state of: one engine, and one state, per vault and set.
+    public var set: BandSet
     public var bandCount: Int
     /// The last counter this device used for a band of this vault; one number across all its bands, only ever going
     /// up, saved before the band that uses it is uploaded (ADR 0011, "The counter is per device, per vault").
     public var counter: UInt64 = 0
     /// Whether this device has written all its bands once (ADR 0011, "Every band once at enrolment").
     public var enrolled = false
-    /// The counter of each of this device's own bands as last confirmed uploaded; 0 where none was.
-    public var ownCounters: [UInt64]
-    /// The token of each own band as last written, or as last read whole and joined (neither deferred nor held past the
-    /// share of unopened versions), and none after a conditional write lost. A record of what this device last saw of
-    /// its own bands, which nothing in the engine reads: a conditional `put` names the token of the read just made
-    /// (review finding R15-3). Kept for tests, as evidence that a sync wrote nothing: a stop, in a pull or a publish,
-    /// is reported before a read is recorded here or a band written, so it leaves this as it was
-    /// (`BandKeyringStopTests.stopWhilePublishing`).
-    public var ownTokens: [Int: BandChangeToken] = [:]
+    /// The own bands known to be on the store since this device last began to enrol, by index: what enrolment counts.
+    /// Not `ownFiles`, which keeps what was on a store that was reset (`BandSyncEngine.startAgain`), where nothing of
+    /// it is any more.
+    public var enrolledBands: Set<Int> = []
+    /// What is known to be on the store under each of this device's own bands, by index: the last of its own writes
+    /// there that the transport called settled, when it was made or at a later read (§7.11, rule 7). A genuine own band
+    /// that is not this one, not in `tried`, and not older is another life's of this device ID: this installation is
+    /// an older copy (`BandSyncError.olderCopy`). Absent where none is known.
+    public var ownFiles: [Int: OwnBandFile] = [:]
+    /// The writes of each own band whose outcome is not known, oldest first: each is saved before its `put`, with the
+    /// counter it uses, so that whenever it turns up on the store it is known for this installation's. One leaves only
+    /// when a write of the same or a later counter is known to be on the store; what then turns up of it is an older
+    /// own band, which is joined and written over. At most `BandSyncConfiguration.maximumUnresolvedPuts` an index.
+    public var tried: [Int: [OwnBandFile]] = [:]
+    /// The bytes of the last of `tried`, for each own band that has as many as it may: that band is put again as it is,
+    /// and no other write of it is made, until one of the writes is known to be on the store (§7.11, rule 7).
+    public var heldFiles: [Int: [UInt8]] = [:]
     /// Own bands an own write changed since they were last uploaded: written at the next publish.
     public var dirtyBands: Set<Int> = []
     /// For each record, the live version this device's bands last carried, by stamp and sealing. A row this device
@@ -313,6 +323,8 @@ public struct BandSyncState: Sendable, Hashable {
     /// Rows this engine stored as a merge result written by this device: no reason to write a band (ADR 0011,
     /// "Writing (lazy)": anyone can compute the same join).
     public var mergeWritten: [RecordKey: RecordSeal] = [:]
+    /// This device's own deletions of each record: what tells one not yet sent (§7.11, rule 7).
+    public var ownErasures: [RecordKey: OwnErasure] = [:]
     /// The join of every erasure of each record this device knows: part of the joined state.
     public var erasures: [RecordKey: Erasure] = [:]
     /// This device's own deletions recorded in `erasures` and not yet known to be committed: applied again, if the row
@@ -336,12 +348,14 @@ public struct BandSyncState: Sendable, Hashable {
     public var refusalEpoch: [UInt8] = []
     /// The highest verifying counter accepted for each band.
     public var highWater: [BandKey: UInt64] = [:]
+    /// The bands of other devices that this one has read and whose transport holds nothing of theirs now: the name is
+    /// gone, or nothing under it is genuine. Nobody reads what such a band held, so this device's own band of the same
+    /// index was marked as it was noticed, once, and no work here is left to it (docs/02-architecture.md §7.11, rule
+    /// 3). One leaves when its band is read again.
+    public var gone: Set<BandKey> = []
     /// The least counter each band must have, from the counters tables of later bands of its device: a band served
     /// below it is frozen (ADR 0011, "Withholding").
     public var floors: [BandKey: UInt64] = [:]
-    /// Bands whose accepted versions held at least one record: what a hand-on has to carry on. An empty
-    /// band of a retired device brought nothing, so it costs no rewrite.
-    public var carrying: Set<BandKey> = []
     /// Records refused alone, kept aside with the device whose band carried them (review finding 3, U5): never stored,
     /// never merged from, never written into a band; only the person may discard one (PRD F7.7). One joined later from
     /// the same band bytes leaves. Phase 2 persists and signs it as the log's quarantine is.
@@ -349,15 +363,12 @@ public struct BandSyncState: Sendable, Hashable {
     /// Records of an ignorable kind this device does not carry, passed over unread and kept byte for byte with the
     /// device whose band carried them (review finding N5), as the log engine's `SyncStash` keeps them: every entry the
     /// carrier's latest band held for the record and kind (`StashedEntries`). What this device's own bands, and the
-    /// bands of a device retired here, carried is written on in this device's own bands, every entry of every such
-    /// carrier side by side (`BandSyncEngine.opaqueContents`), so that a hand-on loses none of it and displaces nothing
-    /// (review finding NEW-6). Never stored, merged or opened while the kind is not carried; once a version carries
-    /// it, each entry is joined through the path a band's record takes and leaves (review finding NEW-2). Phase 2
-    /// persists and signs it as the log's stash is.
+    /// bands of a device that does not count, carried is written on in this device's own bands, every entry of every
+    /// such carrier side by side (`BandSyncEngine.opaqueContents`), so that a hand-on loses none of it and displaces
+    /// nothing (review finding NEW-6). Never stored, merged or opened while the kind is not carried; once a version
+    /// carries it, each entry is joined through the path a band's record takes and leaves (review finding NEW-2). Phase
+    /// 2 persists and signs it as the log's stash is.
     public var stash = BandStash()
-    /// Retired devices whose joined content this device has handed on by rewriting its own bands (ADR 0011,
-    /// decision 3, "The hand-on").
-    public var handedOn: Set<UUID> = []
     /// Own bands whose last write left part of what they keep beyond the store's records out (`handOnDeferred`), with
     /// what that write's fit was made from and how many slots it took: a publish writes such a band again once its fit
     /// could differ (review finding R6-2), and where only the store's records changed, once more slots would fit than
@@ -366,10 +377,19 @@ public struct BandSyncState: Sendable, Hashable {
     /// Bands of another device whose entries its share of the stash had no room for, by name: not fetched again while
     /// their token, the refusal epoch and their carrier's room stay as they were (review finding R7-3).
     public var stashFullHeld: [String: StashFullHold] = [:]
-    /// Own writes a committed join read whose band could not be placed then (the vault locked, or no current key): the
-    /// next publish's scan places each and marks its band dirty, then empties this (review finding R10-3). Only those
-    /// bands are written for them, where every band used to be.
-    public var unplacedOwnWrites: Set<RecordKey> = []
+    /// The vault key this device's bands were last all marked to be written under, or none before the first publish: a
+    /// current key that is not this one marks every own band (docs/02-architecture.md §7.11, rule 3). Saved with the
+    /// marks it makes, never apart from them.
+    public var sealedUnder: UUID?
+    /// The devices whose bands counted when this state was last saved, each with its account; never this device. Saved
+    /// before anything of theirs is joined, so what was joined from a device that stops counting is never forgotten:
+    /// the device is still named here, its absence from the registry's answer is a loss, and a loss marks every own
+    /// band (rule 3). Not what is read: that is always the registry's answer now (rule 6).
+    public var counted: [UUID: UUID] = [:]
+    /// The accounts whose device lists disagreed when this state was last saved (`BandTrust.disputed`): one that newly
+    /// disagrees marks every own band, and a band of such an account's device marks this device's own of the same index
+    /// as it is joined (rule 3), since two devices here may not read the same devices of it.
+    public var disputed: Set<UUID> = []
     /// The device whose engine last loaded this state (`BandSyncEngine.loadSettledState`), or none before one did.
     public var device: UUID?
     /// The device IDs this state was loaded under before `device` (review finding R18-2): a restore onto other hardware
@@ -382,35 +402,72 @@ public struct BandSyncState: Sendable, Hashable {
     /// device's genuine row verifies under the session's signature too (review finding R19-3).
     public var formerDevices: Set<UUID> = []
 
-    public init(vaultID: UUID, bandCount: Int) {
+    public init(vaultID: UUID, set: BandSet = .items, bandCount: Int) {
         self.vaultID = vaultID
+        self.set = set
         self.bandCount = bandCount
-        ownCounters = Array(repeating: 0, count: bandCount)
     }
+
+    /// The counter of each own band known to be on the store; 0 where none is. What a band's counters table says of its
+    /// device's others (`BandPayload.counters`).
+    public var ownCounters: [UInt64] {
+        (0..<bandCount).map { ownFiles[$0]?.counter ?? 0 }
+    }
+}
+
+/// One write of an own band, named without hashing it: the signature covers the band's name and its whole envelope,
+/// and is made once for each write, so no two writes share one.
+public struct OwnBandFile: Sendable, Hashable {
+    public var counter: UInt64
+    public var signature: [UInt8]
+
+    public init(counter: UInt64, signature: [UInt8]) {
+        self.counter = counter
+        self.signature = signature
+    }
+}
+
+/// The stamp versions of this device's own deletions of one record: of its last, and of the last known to be on the
+/// store (0 for none).
+public struct OwnErasure: Sendable, Hashable {
+    public var latest: UInt64
+    public var sent: UInt64 = 0
+
+    public init(latest: UInt64, sent: UInt64 = 0) {
+        self.latest = latest
+        self.sent = sent
+    }
+
+    public var isUnsent: Bool { latest > sent }
 }
 
 /// Where the band engine keeps its state (ADR 0011, "Prototype plan": "its local state (high-water marks, change
 /// tokens) and store port with an in-memory store"). Phase 2 adds a persistent, signed implementation.
 public protocol BandStateStore: Sendable {
-    func loadBandState(vaultID: UUID) async throws -> BandSyncState?
+    func loadBandState(vaultID: UUID, set: BandSet) async throws -> BandSyncState?
     func saveBandState(_ state: BandSyncState) async throws
 }
 
 public actor InMemoryBandStateStore: BandStateStore {
-    private var states: [UUID: BandSyncState] = [:]
+    private struct Key: Hashable {
+        var vaultID: UUID
+        var set: BandSet
+    }
+
+    private var states: [Key: BandSyncState] = [:]
 
     public init() {}
 
-    public func loadBandState(vaultID: UUID) -> BandSyncState? {
-        states[vaultID]
+    public func loadBandState(vaultID: UUID, set: BandSet) -> BandSyncState? {
+        states[Key(vaultID: vaultID, set: set)]
     }
 
     public func saveBandState(_ state: BandSyncState) {
-        states[state.vaultID] = state
+        states[Key(vaultID: state.vaultID, set: state.set)] = state
     }
 
     /// Replaces or removes the stored state without checks: a restored backup or a damaged file (A8).
-    public func tamper(vaultID: UUID, _ state: BandSyncState?) {
-        states[vaultID] = state
+    public func tamper(vaultID: UUID, set: BandSet = .items, _ state: BandSyncState?) {
+        states[Key(vaultID: vaultID, set: set)] = state
     }
 }

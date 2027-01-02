@@ -125,10 +125,8 @@ public struct KindRoutingMerger: RecordMerger {
     /// its merger's admission epoch as four bytes (big-endian), then those bytes. A merger only the log can use
     /// answers none, so its length is zero. Prefix-free, so no two routings give the same bytes, and it moves whenever
     /// a routed merger's epoch does (`ItemRecordMerger`'s is its sealer's, in production the item codec's admission,
-    /// `ItemCodec.admission.epoch`: review of PR #24, finding M1). It is ready for the band engine: `KindRoutingMerger`
-    /// is not a `BandRecordMerger` yet, since that needs an `admit` that routes, which phase 2 adds with scan status
-    /// and vault metadata in the bands, each routed merger's epoch then derived from its codec as the item merger's is
-    /// (ADR 0011, "Phase 2 needs").
+    /// `ItemCodec.admission.epoch`: review of PR #24, finding M1). The band engine's router answers it as its own
+    /// (`KindRoutingBandMerger`).
     public var admissionEpoch: [UInt8] {
         get async {
             var epoch: [UInt8] = []
@@ -169,7 +167,7 @@ public protocol RecordMerger: Sendable {
     func merge(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision
 
     /// What this device has seen of a record it is about to publish the erasure of: carried in the tombstone, so the
-    /// erasure removes only that (PRD F7.6). Opaque to the engine; at most `SyncPayload.maximumErasureLength` bytes.
+    /// erasure removes only that (PRD F7.6). Opaque to the engine; at most `RecordFormat.maximumErasureLength` bytes.
     func erasureSummary(of record: StoredRecord) async throws -> [UInt8]
 
     /// A version of an erased record — the local one when an erasure arrives, or one arriving after the erasure is

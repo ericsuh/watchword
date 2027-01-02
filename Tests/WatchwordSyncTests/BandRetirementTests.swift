@@ -76,7 +76,9 @@ struct BandRetirementTests {
         try await b.pull()
         await household.keys.retire(device: r.deviceID)
         let report = try await b.sync()
-        #expect(report.bandsWritten == [try await b.band(of: q)])
+        #expect(report.bandsSettled == Array(0..<b.bandCount), "every own band, whatever it held (§7.11, rule 3)")
+        #expect(
+            report.bandsWritten == [try await b.band(of: q)], "and written where the store lacked something (rule 7)")
         for name in await household.base.allObjects.keys where BandLocation(name: name)?.device == r.deviceID {
             await household.base.delete(name)
         }
@@ -97,7 +99,9 @@ struct BandRetirementTests {
         try await a.sync()
         await household.keys.retire(device: lost.deviceID)
         let report = try await a.sync()
-        #expect(report.bandsWritten == [try await a.band(of: id)])
+        #expect(report.bandsSettled == Array(0..<a.bandCount), "every own band, whatever it held (§7.11, rule 3)")
+        #expect(
+            report.bandsWritten == [try await a.band(of: id)], "and written where the store lacked something (rule 7)")
         // A device joining now reads nothing of the revoked device's, and still has the item, from A's band.
         let late = await household.device(UUID.random(using: &generator))
         let first = try await late.sync()
@@ -121,6 +125,18 @@ struct BandRetirementTests {
             if record.kind == .scanStatus { return }
             try await base.admit(record)
         }
+        func known(of device: UUID, in record: StoredRecord) async throws -> UInt64 {
+            if record.kind == .scanStatus { return record.deviceID == device ? record.version : 0 }
+            return try await base.known(of: device, in: record)
+        }
+        func known(of device: UUID, inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> UInt64 {
+            try await base.known(of: device, inErasure: summary, kind: kind)
+        }
+
+        func deleters(inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> Set<UUID> {
+            try await base.deleters(inErasure: summary, kind: kind)
+        }
+
         func erasureSummary(of record: StoredRecord) async throws -> [UInt8] {
             try await base.erasureSummary(of: record)
         }
@@ -134,9 +150,9 @@ struct BandRetirementTests {
         }
     }
 
-    static let newerSchemas: [EnvelopeKind: UInt64] = {
+    static let newerSchemas: [EnvelopeKind: ClosedRange<UInt64>] = {
         var schemas = BandTestClient.schemaVersions
-        schemas[.scanStatus] = 1
+        schemas[.scanStatus] = 1...1
         return schemas
     }()
 
@@ -183,7 +199,7 @@ struct BandRetirementTests {
         await household.keys.retire(device: r)
         let report = try await a.sync()
         let band = try await a.band(of: status.recordID)
-        #expect(report.bandsWritten == [band])
+        #expect(report.bandsWritten.contains(band))
         let (after, afterStore, _) = await Self.newerDevice(H.randomID(using: &generator), household: household)
         let first = try await after.pull()
         #expect(first.recordsRefused.isEmpty && first.rejected.isEmpty)
@@ -200,7 +216,7 @@ struct BandRetirementTests {
     /// `a` as a later version that carries `scanStatus` at `schemaVersion`: the same store and band state.
     static func upgraded(_ a: BandTestClient, household: H, schemaVersion: UInt64 = 1) -> BandSyncEngine {
         var schemas = BandTestClient.schemaVersions
-        schemas[.scanStatus] = schemaVersion
+        schemas[.scanStatus] = schemaVersion...schemaVersion
         return BandSyncEngine(
             vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore, transport: household.base,
             keyring: a.keyring, merger: NewerMerger(base: FakeItemMerger(keyring: a.keyring)),
@@ -273,7 +289,7 @@ struct BandRetirementTests {
         try await late.pull()
         if schemaVersion == 1 {
             #expect(await a.store.record(status.key) == status)
-            #expect(report.bandsWritten == [try await a.band(of: status.recordID)])
+            #expect(report.bandsWritten.contains(try await a.band(of: status.recordID)))
             #expect(await lateStore.record(status.key) == status)
         } else {
             #expect(await a.store.record(status.key) == nil)
@@ -284,6 +300,17 @@ struct BandRetirementTests {
                 ])
             #expect(await lateStore.record(status.key) == nil)
         }
+    }
+
+    /// A scan status of version 1 in `a`'s store. U5's bound is counted per kind (docs/02-architecture.md §7.11), and a
+    /// device that holds nothing of a kind takes what it first reads of it as its baseline (Z25); this one holds some.
+    static func holdStatus(_ a: BandTestClient, using generator: inout SeededGenerator) async throws {
+        try await a.store.commit(
+            StoreChange(upserts: [
+                try await a.keyring.sealRecord(
+                    [1], recordID: H.randomID(using: &generator), kind: .scanStatus, schemaVersion: 1, vaultID: H.vault,
+                    version: 1)
+            ]))
     }
 
     /// Review finding NEW-2: what the stash kept is joined under U5 like any band's record. A version further above
@@ -316,6 +343,7 @@ struct BandRetirementTests {
             #expect(try await a.sync().passedOver == 1)
         }
         await household.keys.retire(device: r)
+        try await Self.holdStatus(a, using: &generator)
         let upgraded = Self.upgraded(a, household: household)
         let report = try await upgraded.sync()
         #expect(
@@ -325,10 +353,9 @@ struct BandRetirementTests {
         #expect(await a.store.record(held.key) == held)
         #expect(try await a.state().stash.keys.map(\.carriedBy) == [r])
         let index = try await a.band(of: recordID)
-        let keyID = try await a.keyring.currentKeyID(vaultID: H.vault)
         let carried = try #require(versions[r])
         let entry = OpaqueBandRecord(BandRecord(key: carried.key, row: carried, erasure: nil))
-        #expect(try await upgraded.opaqueContents(of: index, keyID: keyID, state: upgraded.currentState()) == [entry])
+        #expect(try await upgraded.opaqueContents(of: index, state: upgraded.currentState()) == [entry])
         // The hand-on wrote the band with it, read here as a device that does not carry the kind reads it.
         #expect(report.bandsWritten.contains(index) && report.carriedUnjoined == [carried.key])
         let band = try #require(try await household.publishedBand(of: a, index: index, kinds: [.item]))
@@ -377,6 +404,7 @@ struct BandRetirementTests {
             schemaVersion: 1, vaultID: H.vault, version: UInt64(1) << 21)
         try await r2.store.commit(StoreChange(upserts: [beside]))
         try await r2.engine.sync()
+        try await Self.holdStatus(a, using: &generator)
         let upgraded = Self.upgraded(a, household: household)
         let report = try await upgraded.pull()
         // The stash's join refused R's version (out of reach of what the store held then), and R's band joined it.
@@ -424,6 +452,7 @@ struct BandRetirementTests {
         await household.base.tamper(
             BandLocation(vaultID: H.vault, device: l.deviceID, index: 3).name,
             contents: try await l.signedBand(index: 3, counter: 1, records: [], passedOver: [planted]))
+        try await Self.holdStatus(a, using: &generator)
         let upgraded = Self.upgraded(a, household: household)
         try await upgraded.pull()
         let state = try await upgraded.currentState()
@@ -442,7 +471,7 @@ struct BandRetirementTests {
         var configuration = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions)
         configuration.maximumStashedPerDevice = 0
         let narrow = BandSyncEngine(
-            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: InMemoryBandStateStore(),
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
             transport: household.base, keyring: a.keyring, merger: FakeItemMerger(keyring: a.keyring),
             configuration: configuration)
         try await narrow.pull()
@@ -471,7 +500,7 @@ struct BandRetirementTests {
         var configuration = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions)
         configuration.maximumStashedPerDevice = 1
         let narrow = BandSyncEngine(
-            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: InMemoryBandStateStore(),
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
             transport: household.base, keyring: a.keyring, merger: FakeItemMerger(keyring: a.keyring),
             configuration: configuration)
         try await narrow.pull()

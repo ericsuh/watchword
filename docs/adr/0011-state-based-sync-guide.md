@@ -101,13 +101,25 @@ or swap one undetected.
 **Bands.** For each vault, each enrolled device keeps exactly N files on the transport, its **bands**, numbered 0 to
 N − 1, named `vault/<vaultID>/band/<deviceID>/<index, two digits>`. N is fixed per vault for the life of the format, and
 the band format's version states it (format 1: N = 32, below); a different N is a later format, which every device would
-meet by rewriting all its bands. A record's band is its keyed digest modulo N: the first 8 bytes of
-`HMAC-SHA256(K_band, recordID)`, big-endian, with `K_band = HKDF-SHA256(vault key, salt: vaultID ‖ keyID, info:
-"WW-sync-band-v1")` under the key that seals the band. N is a power of two, so the reduction has no bias. Record IDs
-never reach the store (they are inside sealed bands), and the key keeps even a former member, who knows record IDs and
-the keys of their time, from telling which band a record is in after a rotation: the store learns which band of a device
-changed, and its size, never which record. A record's scan status carries the item's record ID, so it shares the item's
-band.
+meet by rewriting all its bands. A record's band is the last byte of its ID, XORed with the last byte of the vault's,
+modulo N: a power of two no larger than 256, and that byte is random, so the reduction has no bias.
+
+**Why the index needs no key.** The first design took a keyed digest, so that the index changed with every key. Then a
+device that stopped part-way through writing its bands under a new key had replaced band i, which held some records, by
+a band i that held others: of 320 items, up to 89 were in no band a reader with the new key could open, and if that
+device was never seen again they were gone. With a fixed index a band is replaced only by one that holds the same
+records (`docs/02-architecture.md` §7.11, rule 2), whenever the writing stops. What it costs is in the decision's "Costs
+and risks": record IDs never reach the store (they are inside sealed bands), but a former member who knows some can tell
+which file holds each.
+
+**Two sets.** Synced scan results (§13.9) have bands of their own: a second set of 4, named `…/scan/…`, beside the 32
+of `…/band/…` that hold items and the vault's description. A week of breach checks touches nearly every index, so in
+one set it would upload the whole vault each time. Each set has its own engine, state, counter and high-water mark, and
+the set is in the sealed context, so a band of one is refused under the other's name.
+
+**What never changes.** Every later format keeps the outer frame (`WWBO ‖ format ‖ count ‖ counter ‖ length ‖ signature
+‖ envelope`), the message signed, and the associated data that repeats the frame's numbers, so a device can tell a
+genuine band of a later version from damage without being able to read it. It never writes over its own.
 
 OPVault grouped items into `band_0.js` to `band_F.js` by the first hex digit of the item's UUID
 (https://support.1password.com/cs/opvault-design/; from memory of it, not re-checked), where the Agile Keychain format
@@ -166,7 +178,7 @@ every kind D can join: items, the vault's description, scan status, and the tomb
 (`SignedObject`, the account key and the device key; §7.8). Its authenticated context states the vault, the device, the
 band index, the band format's version (and so N), the key and the counter, so a band moved to another name, index,
 device or vault fails before decryption, as segments do now (§7.5, "Objects"). Inside it each record keeps its own
-envelope and context, as now. A reader also checks that each record's keyed digest maps to the band it was found in,
+envelope and context, as now. A reader also checks that each record's ID maps to the band it was found in,
 so a record lives in exactly one band of a device and withholding a band hides exactly that band's records.
 
 A band that fails any check (signatures, kind, context, AEAD, payload, a record's own context, a record in the wrong
@@ -345,9 +357,10 @@ membership alone). Whatever honest devices had already joined stays: it is in th
 by its stamps (which keep naming their writers, §7.5 and `10` §2), and the person can revert it like any edit. A change
 of role ends no permission to write (decision 4), so it rotates nothing and hands nothing on.
 
-**The hand-on.** When a band a device has joined stops being accepted (its device is revoked, §7.8, or its account is
-removed or has left), the device rewrites each of its own bands whose records hold what that band brought, so that a
-device joining later still finds it; the re-seal of a removal does this for every band.
+**The hand-on.** When a device whose bands this one reads stops counting (revoked, §7.8; its account removed, gone or
+disputed), this one marks every band of its own, so that a device joining later still finds what it brought. It does not
+keep a record of which band brought what: that record could be lost with a save, and the work with it
+(`docs/02-architecture.md` §7.11, rule 3, `settleBasis`).
 
 **What this gives up, compared with S28 and the write cut** (§8.7). The cut makes "which of a member's writes count" the
 same on every device whenever it hears of the record: a device that merged a late write before it heard takes it out
@@ -456,7 +469,7 @@ merging needs no device identity, so it can go on), 14 (examined copies are stil
 them), 19 (a member or A1 flooding copies can delay one band of one device on iCloud Drive, not a stream, a carry and
 every deletion; CloudKit has no copies), 20 (the reset's headline stays, the move's goes). **Staying:** 1, 8 (closed),
 22 (Upload Again wording; resets remain), the contested registry, the disputed owner, "Stop using this vault on this
-device", pinning replacements to unlisted keys, the sharing code's details, quarantine crowding and the keyed digest
+device", pinning replacements to unlisted keys, the sharing code's details, quarantine crowding and its keyed digest
 (the quarantine stays), the stale-reset flag for CloudKit, the Secure Enclave key (kept open by decision 2) and
 ownership transfer. The Keychain high-water mark against rollback becomes part of this design.
 
@@ -477,13 +490,12 @@ is about 4.4 MiB, and N = 32.
   table), against about 4 KiB for today's segment, or about 75 KiB with today's snapshots amortised: about twice
   today's at 1,000 items. A sync that changed records in k bands writes k bands where it now writes one segment, so
   requests per sync are higher; there are no snapshots and no election.
-- **Scan status shares the bands, and is the largest cost.** A scan observation rewrites the band that holds its item,
-  items included. §13.9 checks every password about weekly, shared across the household's devices, and a batch of checks
+- **Scan status would be the largest cost if it shared the bands,** which is why it has a set of its own (decision 1,
+  "Two sets"). A scan observation would rewrite the band that holds its item, items included. §13.9 checks every password about weekly, shared across the household's devices, and a batch of checks
   spread over 1,000 items touches nearly all 32 bands, so each batch uploads about a device's whole state (about 4.4
   MiB) where it now uploads the scan records alone (about 0.5 KiB each), and every other device downloads those bands.
   Depending on how checks are batched, each device would download from about 4.4 MiB to about 30 MiB a week for scanning
-  alone, against about 0.5 MiB now (estimates). A set of bands of scan status's own (same N, same assignment) would
-  bring it back to about the scan records' size; open question 2.
+  alone, against about 0.5 MiB now (estimates). Its own set brings that back to about the scan records' size.
 - **Download.** Another device's edit costs a reader one band (about 140 KiB) instead of one segment (about 4 KiB) and
   its share of snapshots.
 - **First sync of a new device.** Every band of every device, since each holds its device's join of what it held when
@@ -517,8 +529,9 @@ is about 4.4 MiB, and N = 32.
   closed. On CloudKit it needs A1; on file providers it depends on the provider's share permissions.
 - **A device with a rolled-back store** must join its own bands before writing (decision 1), and A1 withholding them
   then can leave a band on the transport that lacks what only its predecessor held; A1 can delete bands anyway.
-  Conversely a band A1 deletes is written again by its author at the next sync, and its absence meanwhile is reported
-  (above; but see Open questions on resets).
+  Conversely a band A1 deletes, or overwrites with junk, is written again by its author at the next sync, and its
+  absence meanwhile is reported (above; but see Open questions on resets). Each device that had read it writes what it
+  holds of it into its own, once, since the author may never sync again.
 - **Each restore leaves a retired ID** (decision 2): a registry entry, and 32 bands that stay on the transport,
   unread: storage, and nothing in a sync.
 
@@ -589,9 +602,10 @@ segment of a critical kind for older versions, no folding, and rows an earlier b
   holds a later band of that device; a device's whole set frozen at one point for a reader that has seen nothing later
   is not detected. Learns which of a device's bands changed when and their sizes, more than segments show and less
   than per-record objects. Controls change tokens: it can force downloads, or hide a band's change, which is
-  withholding. Can delete bands, which their authors write again and whose absence is reported (no device deletes a
-  band, so a missing band of a trusted device is always withholding or damage); a revoked device's bands are never
-  read, so deleting, replaying or rewriting them changes nothing. Weaker on late writes in a shared vault (decision 3).
+  withholding. Can delete bands, which their authors and every device that had read them write again and whose absence
+  is reported (no device deletes a band, so a missing band of a trusted device is always withholding or damage); a
+  revoked device's bands are never read, so deleting, replaying or rewriting them changes nothing. Weaker on late writes
+  in a shared vault (decision 3).
 - **A2 thief, locked device.** Unchanged from today: the device key stays `ThisDeviceOnly` and bound to its hardware.
 - **A3 thief, unlocked device, app locked.** Unchanged.
 - **A4 current member.** Out of scope by the owner decisions: a member is trusted like the account's own devices, may
@@ -690,6 +704,23 @@ Foundation and the package's own modules, and reaches keys only through ports. N
 This section says what holds. The review rounds are in `06-adversarial-review.md` §AA. It does not list every number
 cited here (the first rounds' N and NEW numbers, and some R and K ones): those are labels only, and N1 to N5 here are
 not §N's findings there.
+
+**What phase 2's first change replaced.** The rules are now those of `docs/02-architecture.md` §7.11, and where this
+section describes one of these, that section holds:
+
+- *The keyed digest is gone* (decision 1, "Why the index needs no key"), and with it every question of a key when a
+  record is placed: `bandDigest`, `checkedBand`, `placedBand`, `publishedBand` and their stops.
+- *The hand-on by device is gone* (departure 4's `carrying` and `handedOn`, and the keyring's `retiredAuthors`): any
+  device that stops counting, revoked or not, marks every own band. "Revoked here" below means "does not count now".
+- *A carrier's share of the stash* is multiplied by one more than the carriers in the stash that do not count, no longer
+  by the devices revoked. So a device enrolled after several revocations reads one carrier's hand-on of several others'
+  entries with one share; what passes it stays in that carrier's bands, reported (`stashFull`).
+- *New marks:* a band that brought something under another key than the current one, or from an account whose device list
+  disagrees, and a live device's band that lacks its own work that a record here holds: a row it wrote, this device's
+  unsent merge of it, or an erasure that took its own in. And one that brings the work of a device that does not count
+  now, which its carrier may lose, and one that is gone after it was read (§7.11, "Whose file is relied on").
+- *Kinds:* items and descriptions in one set, scan results in another ("Two sets"); each kind's high water is its own;
+  a schema version is a range per kind, and a row of a later one is kept aside, or for an own row stops the engine.
 
 **The invariant of this device's bands** (the code follows this statement, and nothing else ends a carry; findings R6-1
 to R6-3 and R7-2 each came from an exception to it).
@@ -854,10 +885,9 @@ to R6-3 and R7-2 each came from an exception to it).
   publish is reported (`report.locked`) and ends it: every keyring call of a publish (the current key, placing a record
   in its band in the scan, the waiting bands, the store-only decision and the write, the own copy's join, sealing,
   signing) reaches one catch, and every save made before it was of a complete state; what the publish marked in memory
-  only (a dirty band, a waiting band's inputs) is worked out again at the next. A lock while placing an own write a
-  committed join produced (or no current key) keeps the record's key (`unplacedOwnWrites`, saved with the join); the
-  next publish's scan places it and marks its band alone, whatever the merge made of the row, so the next sync fetches
-  and writes that band, where it used to mark and write all 32 (review finding R10-3). A lock during that scan throws
+  only (a dirty band, a waiting band's inputs) is worked out again at the next. Placing an own write a
+  committed join produced asks nobody anything since phase 2's first change, so its band is marked in the join's own
+  save, and that band alone is written (review finding R10-3). A lock during that scan throws
   before the keys are forgotten. Since PR #25 the keyring's stop (`stoppedBy`) is met there the same way: the first lock
   or stop while placing keeps every key not yet placed and asks nothing more, and the scan's placement of the kept keys
   reports a stop rather than throwing it (docs/02-architecture.md §7.11). Only `erase`, the person's own call, throws
@@ -893,7 +923,7 @@ to R6-3 and R7-2 each came from an exception to it).
   signature and envelope); a payload (`WWBD`: vault, device, index, count, counter, the device's table of band
   counters, and entries ordered by record ID, kind and bytes, each a live row, a joined erasure or both). One record and
   kind may have several distinct entries (departure 9). Binary and canonical, read by a bounded reader of its own.
-- *Ports:* `BandKeyring` (current key, band digest, sealing, opening, signing and verifying bands, revoked and trusted
+- *Ports:* `BandKeyring` (current key, sealing, opening, signing and verifying bands, revoked and trusted
   devices, a verification epoch) over `FakeSyncKeyring`; `BandRecordMerger`, a `RecordMerger` that can also open a
   version alone (`admit`), which `ItemRecordMerger` conforms to. `admit` names a version's bytes at fault only by
   throwing `BandAdmissionError.doesNotOpen`; an item sealer says which of its failures are the row's
@@ -968,9 +998,8 @@ still holds everything it held; that needs a design.
 3. *Dirtiness is decided by edits, not stamps:* a band is marked when the engine first reads an own unpublished row,
    before merging over it, and the merge results it stores are recorded so that they alone are no reason to write.
 4. *The hand-on needs no retirement record.* With lazy writing a device's bands need not hold what it merged from a
-   device later revoked, so a device rewrites, once, every own band that holds what a band of that device brought
-   (`BandSyncState.carrying`, `handedOn`), reading the revocation from its keyring. Without it P7 fails for a device
-   that joins later.
+   device that later stopped counting, so a device then marks every own band, having saved beforehand which devices
+   count (`BandSyncState.counted`). Without it P7 fails for a device that joins later.
 5. *A revoked device's bands are never listed or fetched,* not only "once joined": under forward-only acceptance a band
    not accepted before the revocation is refused whatever it holds. A device lists bands device by device, its own and
    those of each device its keyring trusts, so a retired ID costs a sync no listing entry, download or verification. A
@@ -1030,17 +1059,18 @@ still holds everything it held; that needs a design.
    check of the band itself refuses the copy whole.
 8. *What is remembered of a refusal.* A name is remembered as accepted, or as refused for its bytes (container, kind,
    context, payload, signature, AEAD, a record's context, band, opening or ceiling, or a copy of another device's band
-   over the reader's `maximumBandLength`, `overLengthLimit`), until its token or the reader's refusal epoch moves (the
-   keyring's verification epoch; every value of the formats and settings a refusal is checked against,
+   over the reader's `maximumBandLength`, `overLengthLimit`, or with more copies than it reads under one name,
+   `maximumCopiesPerBand`, `copiesLeftUnread`, once those it read are joined), until its token or the reader's refusal
+   epoch moves (the keyring's verification epoch; every value of the formats and settings a refusal is checked against,
    `BandRefusalInputs`: the band and envelope format versions, the envelope, signature, band, entry and erasure caps,
-   U5's ceiling, the record kinds and the raw values passed over unknown, and the kinds carried with their schema
-   versions; and, since round 21, the merger's admission, `BandRecordMerger.admissionEpoch`, so that a band refused for
-   a version that did not open is read again at the codec upgrade that opens it, review finding R20-1). A refusal for
-   the bytes depends on nothing else but the band count, which is fixed for the state (`bandCountChanged`), and the
-   formats' grammar, which changes only with their versions, which are in the epoch. Until the merge gate's third round
-   the epoch held only the band format, the kinds, the band limit and the admission, so a later build that moved the
-   header version or an entry cap without a band-format bump left a band refused under it unread after the upgrade
-   (`refusalEpochHoldsEveryInput`, `refusalInputsMoveTheEpoch`). The keyring's refusals (signature, AEAD, a band
+   the copies read, U5's ceiling, the record kinds and the raw values passed over unknown, and the kinds carried with
+   their schema versions; and, since round 21, the merger's admission, `BandRecordMerger.admissionEpoch`, so that a band
+   refused for a version that did not open is read again at the codec upgrade that opens it, review finding R20-1). A
+   refusal for the bytes depends on nothing else but the band count, which is fixed for the state (`bandCountChanged`),
+   and the formats' grammar, which changes only with their versions, which are in the epoch. Until the merge gate's
+   third round the epoch held only the band format, the kinds, the band limit and the admission, so a later build that
+   moved the header version or an entry cap without a band-format bump left a band refused under it unread after the
+   upgrade (`refusalEpochHoldsEveryInput`, `refusalInputsMoveTheEpoch`). The keyring's refusals (signature, AEAD, a band
    digest's `wrongBand`) depend on values of the keyring's own, which its verification epoch holds: the production
    keyring's, besides the registry and key wraps, holds the dual signature's version and lengths, the band signature
    domain and the band-key label (`BandKeyringRefusalInputs`, docs/02-architecture.md §7.11; PR #25, round 21). The port
@@ -1162,13 +1192,16 @@ still holds everything it held; that needs a design.
     device enrolling beside a full band writes each other band once (`lateDeviceEnrolsBesideATooLargeBand`); one none of
     whose bands can be written stays unenrolled and reports them at each sync (review finding R8-3: enrolled with none
     written, it read its own empty listing as a reset and threw `resetSuspected` at every sync,
-    `enrolsOnlyOnceABandIsWritten`). A band that is never written is reported by every reader as `missing`, as a band A1
-    deleted is; phase 2's screen (open question 5) needs to tell the two apart.
+    `enrolsOnlyOnceABandIsWritten`). What is written is counted from when enrolment began, so that after `startAgain` a
+    band known from before the reset is not taken for one in the new store (`startAgainWithFailingReads`). A band that
+    is never written is reported by every reader as `missing`, as a band A1 deleted is; phase 2's screen (open question
+    5) needs to tell the two apart.
 14. *A permanent deletion is recorded before it commits* (Z28's order), and committed at the next load if the row is
     still the one read; `erase` refuses an erasure whose stamp would pass `maximumVersion`.
 15. *Published versions and merge results are matched on their sealing* (the stamp and the envelope's header through
     its nonce), so a new edit given a published stamp after a rollback of the store is still written.
-16. *Bands are expected only of a device whose band this reader accepted,* and of itself once enrolled.
+16. *Bands are expected only of a device whose band this reader accepted,* and of its own those the store has held,
+    enrolled or not.
 17. *A quarantined version leaves once the same bytes are joined,* from a band or from the stash, whichever carrier
     brought them, and for nothing else: a version of another writer or carrier holds nothing of it (review finding
     R5-1), this device's own later edit may follow a rollback of its store that lost it (review finding R6-3), and a
@@ -1333,8 +1366,6 @@ still holds everything it held; that needs a design.
   publish's join of a band the same sync's pull held under the same token removes the second fetch (both phase 2; review
   findings R14-5 and R15-2). A chain of hand-ons through several older devices, each revoked in turn, is bounded by each
   one's band size alone.
-- *The hand-on maps a retired device's band index to the same index here,* which holds only under one key: re-banding at
-  a rotation (phase 2) must hand on by record.
 - *A version no reader can open is held for as long as that lasts* (review findings R10-1's and R12-1's cost). An entry
   of a kind this device carries whose admission keeps failing for a reason of its own (in production, a key this
   installation never receives) stays in the stash, not marked opened, named at every pull and at every write of its
@@ -1466,9 +1497,9 @@ engine's types: the encoding of the state and its signature, taking over what wa
 journal's reader and writer.
 
 **Phase 2 needs:** a production `BandKeyring` (built in PR #25 as `VaultBandKeyring`; `RecordCipher`,
-`DualSignature` under a band signature domain, the band digest with Python `hmac` known-answer vectors); the engine
+`DualSignature` under a band signature domain); the engine
 switch in `VaultSession` and the adapted `LongRunningVaultSimulationTests`; scan status and vault metadata in the bands
-(`KindRoutingMerger` conforming to `BandRecordMerger`, its `admissionEpoch` each routed kind's merger's, tagged with the
+(`KindRoutingBandMerger`, a `BandRecordMerger` built with phase 2's first change, its `admissionEpoch` each routed kind's merger's, tagged with the
 kind and length-prefixed, and each routed merger's derived from its codec as the item codec's is, `ItemCodec.admission`:
 review finding R20-1 and the merge gate's M1); the adapter's registry reads throwing a wait as it is (`locked`,
 `trustedKeyUnavailable`), never as another failure (R20-2; `VaultBandKeyring` throws `locked` while the device is
@@ -1478,7 +1509,7 @@ private vault that a `.ledger` row A8 plants closes to bands (review K3-5), sinc
 on: fixed, or accepted, before the switch; a pull precheck that tells
 "locked" from "not served" for staging while locked (review K3-7); the writer of a band entry in its authenticated
 context (Info G); persistent, signed band state, quarantine, stash and recorded deletions, and the Keychain counter
-reservation, whose signed bytes include the stash's opened marks (`StashedEntries.opened`) and `unplacedOwnWrites`
+reservation, whose signed bytes include the stash's opened marks (`StashedEntries.opened`)
 (review finding R11-6): a row that does not verify reads as no state, so as no marks (every entry admitted again before
 it is written: failing closed, as losing the marks does now), never as all marked; the stash's `unjoined` marks are in
 those bytes from the first released format, a build without them being a build that, after a downgrade, replaces the
@@ -1504,11 +1535,7 @@ the band publish checks it of the store rows it writes (review finding R19-4); e
 raising the session's write clock, metadata and scan status included (`openMetadata` and `openScanStatus` raise it as
 `openItem` does; `ItemSealer.admitItem` is the item's, merge gate r3), and the wiring either keeps a band merge's and
 erasure resolution's raise as the log engine's (after U5's reach check, at most one jump above what this device stores
-for a join that then fails or is not committed) or raises the clock only for what the band engine commits; and losing
-`unplacedOwnWrites` costs no version, since the publish's scan finds every row this device wrote and has not published
-(`isUnpublishedOwnWrite`) and the set places only keys whose row is now another device's later version containing the
-own write (on that writer's band) or erased by an erasure that had seen it (on its author's band), so at most that
-band's rewrite; metadata and scan status in bands go through `VaultSyncAdapter.rowDoesNotOpen`, which reads
+for a join that then fails or is not committed) or raises the clock only for what the band engine commits; metadata and scan status in bands go through `VaultSyncAdapter.rowDoesNotOpen`, which reads
 `openMetadata`'s and `openScanStatus`'s shape failures as the row's (`recordMismatch`, done here: review finding R11-4);
 the quarantine's screen, whose discard reaches the stash's entries in every slot (own, retired and former, and every
 other carrier's, live or neither live nor retired: review findings R19-2, R20-1 and R20-5) as well as the quarantine's,
@@ -1523,7 +1550,7 @@ keyring maps `DeviceKeyError.keyMissing` to `untrustedAuthor`, which a publish t
 neither `other` (the keyring failed) nor `trustedKeyUnavailable` (the vault's service is unknown) would name it to the
 person, so the answer is the session wiring's (review K5-7); and, as defence in depth, the engine switch runs no band
 engine for a vault the account's directory does not list (the keyring already stops such a pass, below). Done here, and
-no longer open: the keyring's three registry answers (`trustedAuthors`, `verificationEpoch`, `retiredAuthors`) throw
+no longer open: the keyring's two registry answers (`trustedAuthors`, `verificationEpoch`) throw
 where the registry or the store cannot be read, never an empty answer (review K10-1: `bandRegistry`,
 `bandRegistryWait`, `bandStoreRead`, and `locked` where the Keychain withholds the anchor while the device is locked,
 R20-2); and a vault the directory does not list is `trustedKeyUnavailable` at `currentKeyID` and `verifyBand`, never
@@ -1577,8 +1604,7 @@ own registry shows the revocation, the reviews say it must guarantee, before any
 1. **Permanent deletion and P1.** Keep `10` §5's semantics (order may decide how much covered content rides along with a
    kept edit, until every kept version is republished), or erase value by value, which makes the fold a join exactly but
    splits items, which `10` §5 rejects.
-2. **Scan status and band size**, by measurement: whether scan status shares the item bands (as decided) or gets a band
-   set of its own, given the weekly cost above; whether 32 holds; the limit on a band's size (SEC9: up to 64 MiB an
+2. **Band size**, by measurement: whether 32 holds (scan status has a set of its own, decision 1); the limit on a band's size (SEC9: up to 64 MiB an
    envelope, 1 MiB an item, so about 64 items at the payload limit fill a band, where today a snapshot holds the whole
    vault) and what a device does when a band's join would pass it (the prototype keeps the store's records whole and
    defers what a hand-on cannot fit, departure 13; a band whose store records alone pass the limit stays dirty and

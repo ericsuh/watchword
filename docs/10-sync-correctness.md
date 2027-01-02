@@ -479,6 +479,51 @@ failed each time.
   payload limit refuses further edits until history moves to records of its own (already tracked), and merges as
   above.
 - **Dates** are the writers' clocks. `modifiedAt` is a maximum, so one device with a clock far ahead sets it for good.
+- **What is left with band sync** (ADR 0011; `02-architecture.md` §7.11, rule 7). An edit can be lost without a conflict
+  only if a device is put back to an older moment, the *same item* is then edited there before the later work has come
+  back to it, and one of these holds:
+  1. **Nothing shows that it was put back:** the shared folder went back to that moment too, or the store was reset in
+     between. Work that others hold comes back, whatever holds it there: the device's own row, a merge of it that
+     another device made, or a deletion that took the device's own in. Until it has, which takes one sync of another
+     device and then one of this, an edit made here reuses a number. What was in nobody else's store is gone with the
+     restore itself, and so is a record of a kind that no other device's version can open.
+  2. **iCloud Drive calls an old own file current.** Then the device's file goes up beside the newer one, and a third
+     device that joins both sees the later number win. No adapter for it is built; one must not write without the
+     system's answer.
+  3. **Two running copies of one installation** on iCloud Drive that write the same file before either has seen the
+     other's. On CloudKit the second writer is refused and becomes a new device. Two copies need the same Keychain: a
+     cloned Mac, not a restored phone.
+  4. **A hostile store** that hides both the newer own file and every file that claims it. It can withhold anything.
+
+  One more case does not lose an edit but can hide it, in one device's store and in no file, *until that device next
+  writes that file*: a write takes everything the store holds for it along. **Two devices are put back, one after the
+  other.** One goes back to before its edit. A second still offers the edit, in its own merge. A third reads it there,
+  merges it with somebody else's edit, and writes nothing: a merge of what others' files hold is no reason to write
+  (§7.11). Then the second goes back too. The third asks only whether the second's file lacks the *second's* work, and
+  finds nothing missing. No other device has the first's edit now, and a new one does not get it. If the third is lost,
+  so is the edit.
+
+  The same holds of anything a device read only in a file that is not its writer's, where the writer's file, which it
+  has read before, went back and no longer has it. Planned, not built (ADR 0011, "What is left"): a limit of a week of
+  this device's syncing, after which every row and erasure of its store that is in no file of its own, and that it did
+  not read from its writer's own file, goes out, whoever wrote it.
+
+  **Open, and to be closed before the session uses this engine: an own file buried in copies.** Whoever can put files
+  under this device's names (the store, or anyone who can write to the shared folder) can put more copies under one of
+  them than are read (16, `maximumCopiesPerBand`). The device does not write over them, since one it did not read may be
+  its own, so the file stays marked, is named at every sync, and edits made here to the items in it wait. Nothing is
+  lost here, but every later publish fetches the copies again, up to 16 of up to 64 MiB each, until somebody removes
+  them. One act costs them that for good. Wanted: the state keeps the token under which a file was found buried, and
+  while the listing still shows it the file is named without being fetched.
+
+  **Open, and to be closed before the session uses this engine: a store emptied on purpose, and a device restored under
+  a new ID.** A device that finds none of its own files listed asks the person before it writes anything (§7.10). One
+  that was restored onto other hardware has a new ID, which has no files there yet, so it does not ask: its first sync
+  writes everything it holds, and only reports the other devices' files as missing. Wanted: the state keeps that the
+  earlier ID's files were on a store, and the new ID asks where no file of that ID or of any other device it knows is
+  listed, until the person starts the store again.
+
+  Edits that were only on the disk that was overwritten are gone with it. That is the restore, not sync.
 
 ## 9. Late writes in a shared vault
 

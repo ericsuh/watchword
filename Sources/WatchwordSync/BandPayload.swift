@@ -156,8 +156,9 @@ public struct BandPayload: Sendable, Hashable {
         passedOverRecords.count
     }
 
-    public var location: BandLocation {
-        BandLocation(vaultID: vaultID, device: device, index: index)
+    /// Whether the payload says it is the band `location` names. The set is not in it: the context binds it.
+    public func isNamed(_ location: BandLocation) -> Bool {
+        vaultID == location.vaultID && device == location.device && index == location.index
     }
 
     static func order(_ a: RecordKey, _ b: RecordKey) -> Bool {
@@ -170,10 +171,10 @@ public struct BandPayload: Sendable, Hashable {
     /// here can fail; an identical entry given twice is written once.
     public func encoded() -> [UInt8] {
         var out = Self.magic + [BandFormat.version]
-        out += SyncPayload.bytes(vaultID) + SyncPayload.bytes(device)
-        out += SyncPayload.littleEndian(UInt16(index)) + SyncPayload.littleEndian(UInt16(bandCount))
-        out += SyncPayload.littleEndian(counter)
-        for value in counters { out += SyncPayload.littleEndian(value) }
+        out += RecordFormat.bytes(vaultID) + RecordFormat.bytes(device)
+        out += RecordFormat.littleEndian(UInt16(index)) + RecordFormat.littleEndian(UInt16(bandCount))
+        out += RecordFormat.littleEndian(counter)
+        for value in counters { out += RecordFormat.littleEndian(value) }
         var entries = records.map { record -> (UUID, UInt8, [UInt8]) in
             (record.key.recordID, record.key.kind.rawValue, Self.entry(record))
         }
@@ -182,13 +183,29 @@ public struct BandPayload: Sendable, Hashable {
         entries = entries.enumerated().filter { offset, entry in
             offset == 0 || entries[offset - 1] != entry
         }.map(\.element)
-        out += SyncPayload.littleEndian(UInt32(entries.count))
+        out += RecordFormat.littleEndian(UInt32(entries.count))
         for (recordID, rawKind, entry) in entries {
-            out += SyncPayload.bytes(recordID)
+            out += RecordFormat.bytes(recordID)
             out.append(rawKind)
             out += entry
         }
         return out
+    }
+
+    /// `encoded` with zero bytes after it, up to the next whole `paddingUnit` or up to `room`, the most this band's
+    /// plaintext may be, where that is less (ADR 0011, "Costs and risks"): what the store sees of a band's size moves
+    /// only in those steps. Never shortened: a band over `room` is the caller's to refuse, before.
+    static func padded(_ encoded: [UInt8], room: Int) -> [UInt8] {
+        encoded + [UInt8](repeating: 0, count: max(min(paddedLength(encoded.count), room) - encoded.count, 0))
+    }
+
+    /// The bands' lengths are whole multiples of this, but for one that would pass the limit.
+    public static let paddingUnit = 16 << 10
+
+    /// `length` up to the next whole `paddingUnit`.
+    static func paddedLength(_ length: Int) -> Int {
+        let (units, rest) = length.quotientAndRemainder(dividingBy: paddingUnit)
+        return rest == 0 ? length : (units + 1) * paddingUnit
     }
 
     /// The length of a band's encoding before its entries: magic, format, vault, device, index, count, counter, the
@@ -230,18 +247,20 @@ public struct BandPayload: Sendable, Hashable {
     static func entry(_ record: BandRecord) -> [UInt8] {
         var out: [UInt8] = [(record.row == nil ? 0 : 1) | (record.erasure == nil ? 0 : 2)]
         if let row = record.row {
-            out += SyncPayload.bytes(row.keyID) + SyncPayload.littleEndian(row.version)
-            out += SyncPayload.bytes(row.deviceID)
-            out += SyncPayload.littleEndian(UInt32(row.envelope.count)) + row.envelope
+            out += RecordFormat.bytes(row.keyID) + RecordFormat.littleEndian(row.version)
+            out += RecordFormat.bytes(row.deviceID)
+            out += RecordFormat.littleEndian(UInt32(row.envelope.count)) + row.envelope
         }
         if let erasure = record.erasure {
-            out += SyncPayload.littleEndian(erasure.stamp.version) + SyncPayload.bytes(erasure.stamp.device)
-            out += SyncPayload.littleEndian(UInt32(erasure.summary.count)) + erasure.summary
+            out += RecordFormat.littleEndian(erasure.stamp.version) + RecordFormat.bytes(erasure.stamp.device)
+            out += RecordFormat.littleEndian(UInt32(erasure.summary.count)) + erasure.summary
         }
         return out
     }
 
-    /// Parses a band. `allowedKinds` are the record kinds this reader carries; rows take `vaultID` from the band.
+    /// Parses a band. `allowedKinds` are the record kinds this reader carries; rows take `vaultID` from the band. What
+    /// follows the last entry is padding: zero bytes, and no more of them than reach the next whole `paddingUnit`
+    /// (`padded`), so that nothing can be carried in a band that no reader looks at.
     public static func parse(_ bytes: [UInt8], allowedKinds: Set<EnvelopeKind>) throws -> BandPayload {
         var reader = ByteReader(bytes)
         do {
@@ -290,7 +309,10 @@ public struct BandPayload: Sendable, Hashable {
                         OpaqueBandRecord(recordID: recordID, rawKind: rawKind, entry: entry, version: highest))
                 }
             }
-            guard reader.remaining == 0 else { throw BandFormatError.trailingBytes }
+            let length = bytes.count - reader.remaining
+            guard bytes.count <= paddedLength(length), bytes[length...].allSatisfy({ $0 == 0 }) else {
+                throw BandFormatError.trailingBytes
+            }
             return BandPayload(
                 vaultID: vaultID, device: device, index: index, bandCount: bandCount, counter: counter,
                 counters: counters, records: records, passedOverRecords: passedOver)
@@ -317,7 +339,7 @@ extension BandPayload {
             let recordVersion = try reader.uint64()
             let writer = try reader.uuid()
             let length = Int(try reader.uint32())
-            guard length <= SyncPayload.maximumEntryEnvelopeLength else { throw BandFormatError.entryTooLarge(length) }
+            guard length <= RecordFormat.maximumEntryEnvelopeLength else { throw BandFormatError.entryTooLarge(length) }
             guard length > 0, recordVersion > 0 else { throw BandFormatError.malformedEntry }
             let envelope = try reader.read(length)
             highest = recordVersion
@@ -329,7 +351,7 @@ extension BandPayload {
             let stampVersion = try reader.uint64()
             let stampDevice = try reader.uuid()
             let length = Int(try reader.uint32())
-            guard length <= SyncPayload.maximumErasureLength else { throw BandFormatError.erasureTooLarge(length) }
+            guard length <= RecordFormat.maximumErasureLength else { throw BandFormatError.erasureTooLarge(length) }
             guard stampVersion > 0 else { throw BandFormatError.malformedEntry }
             let summary = try reader.read(length)
             highest = max(highest, stampVersion)
@@ -363,9 +385,15 @@ extension BandPayload {
 /// The band's name is fixed and its counter moves, so unlike a segment the counter cannot come from the name: it comes
 /// from here, with the band count and the format, which the reader needs before decryption to build the context it
 /// expects. None of the three is believed: the envelope's authenticated context binds all of them, so a container
-/// that lies fails `Envelope.parse`'s byte-for-byte comparison before anything is decrypted, and the signature covers
-/// that envelope with the name. A later format is refused here alone, before anything else is read
-/// (`requiresNewerVersion`).
+/// that lies fails the comparison of contexts before anything is decrypted, and the signature covers that envelope with
+/// the name.
+///
+/// **What never changes.** Every later format keeps this frame, the signature's message (`signedMessage`), the
+/// envelope's header and the context word with the later format's own version and count (`BandLocation.contextWord`).
+/// That is what lets this version tell a band of a later format from a damaged one without reading it: `parse` judges
+/// neither format nor count, and only a band whose signature verifies and whose context is this name's with the
+/// frame's format, count and counter is *later* (docs/02-architecture.md §7.11, rule 6: kept, reported, never written
+/// over). A format or count byte changed on the store is not signed for, so it is damage.
 public struct BandObject: Sendable, Hashable {
     static let magic: [UInt8] = Array("WWBO".utf8)
     public static let maximumSignatureLength = 512
@@ -373,12 +401,16 @@ public struct BandObject: Sendable, Hashable {
     /// signature's length.
     public static let containerLength = 4 + 1 + 2 + 8 + 2
 
+    public var format: UInt8
     public var bandCount: Int
     public var counter: UInt64
     public var signature: [UInt8]
     public var envelope: [UInt8]
 
-    public init(bandCount: Int, counter: UInt64, signature: [UInt8], envelope: [UInt8]) {
+    public init(
+        format: UInt8 = BandFormat.version, bandCount: Int, counter: UInt64, signature: [UInt8], envelope: [UInt8]
+    ) {
+        self.format = format
         self.bandCount = bandCount
         self.counter = counter
         self.signature = signature
@@ -388,27 +420,25 @@ public struct BandObject: Sendable, Hashable {
     /// The container's bytes. The signature must be at most `maximumSignatureLength`, as the band engine checks before
     /// it builds one (`BandSyncEngine.sealed`); `parse` refuses a longer one.
     public func serialized() -> [UInt8] {
-        Self.magic + [BandFormat.version] + SyncPayload.littleEndian(UInt16(bandCount))
-            + SyncPayload.littleEndian(counter) + SyncPayload.littleEndian(UInt16(signature.count)) + signature
+        Self.magic + [format] + RecordFormat.littleEndian(UInt16(truncatingIfNeeded: bandCount))
+            + RecordFormat.littleEndian(counter) + RecordFormat.littleEndian(UInt16(signature.count)) + signature
             + envelope
     }
 
+    /// Reads the frame, whatever format and count it names ("What never changes"): a caller judges both after the
+    /// signature and the context.
     public static func parse(_ bytes: [UInt8]) throws -> BandObject {
         var reader = ByteReader(bytes)
         do {
             guard try reader.read(4) == magic else { throw BandFormatError.badMagic }
-            let version = try reader.byte()
-            guard version == BandFormat.version else { throw BandFormatError.laterFormat(version) }
+            let format = try reader.byte()
             let bandCount = Int(try reader.uint16())
-            guard BandFormat.bandCounts.contains(bandCount) else {
-                throw BandFormatError.unsupportedBandCount(bandCount)
-            }
             let counter = try reader.uint64()
             let length = Int(try reader.uint16())
             guard length <= maximumSignatureLength else { throw BandFormatError.signatureTooLong(length) }
             let signature = try reader.read(length)
             return BandObject(
-                bandCount: bandCount, counter: counter, signature: signature,
+                format: format, bandCount: bandCount, counter: counter, signature: signature,
                 envelope: try reader.read(reader.remaining))
         } catch SyncFormatError.truncated {
             throw BandFormatError.truncated

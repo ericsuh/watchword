@@ -2,6 +2,7 @@ import Foundation
 import SecureMemory
 import WatchwordCrypto
 import WatchwordEnvelope
+import WatchwordHygiene
 import WatchwordMatching
 import WatchwordModel
 import WatchwordStore
@@ -1032,6 +1033,20 @@ extension VaultSession {
         return try withoutRaisingWriteClock(row.vaultID) { try openItem(row, keys: keys) }
     }
 
+    /// `syncAdmitItem` for a vault's description (`VaultMetadataMerger.admit`).
+    @discardableResult
+    func syncAdmitMetadata(_ row: StoredRecord) throws -> VaultMetadata {
+        let (keys, _) = try syncKeys()
+        return try withoutRaisingWriteClock(row.vaultID) { try openMetadata(row, keys: keys) }
+    }
+
+    /// `syncAdmitItem` for an item's synced scan results (`ScanStatusMerger.admit`).
+    @discardableResult
+    func syncAdmitScanStatus(_ row: StoredRecord) throws -> SyncedScanRecord {
+        let (keys, _) = try syncKeys()
+        return try withoutRaisingWriteClock(row.vaultID) { try openScanStatus(row, keys: keys) }
+    }
+
     func syncSealItem(_ item: Item) throws -> StoredRecord {
         let (keys, record) = try syncKeys()
         guard let vaultKey = currentVaultKey(item.vaultID, keys: keys, account: record) else {
@@ -1424,6 +1439,17 @@ struct VaultSyncAdapter: SyncKeyring, ItemSealer {
         }
     }
 
+    /// Runs `open`, a band merger's opening of `record`, and names a failure that is the row's own
+    /// `BandAdmissionError.doesNotOpen` (docs/02-architecture.md §7.11): the one answer the band engine takes as the
+    /// bytes'. What else `open` throws passes through.
+    func admitting(_ record: StoredRecord, _ open: () async throws -> Void) async throws {
+        do {
+            try await open()
+        } catch let error where rowDoesNotOpen(error) {
+            throw BandAdmissionError.doesNotOpen(record.recordID)
+        }
+    }
+
     func openMetadata(_ row: StoredRecord) async throws -> VaultMetadata {
         try await session.syncOpenMetadata(row)
     }
@@ -1696,10 +1722,27 @@ public struct AccountSyncReport: Sendable, Equatable {
 /// what the judge checks, while a carrier's version is whatever its sealer chose. Between two carriers of one
 /// description the higher row stamp stands. Deterministic and commutative: every device ends on the description with
 /// the highest stamp, whatever order the versions arrive in. A description is never erased by sync.
-struct VaultMetadataMerger: RecordMerger {
+struct VaultMetadataMerger: BandRecordMerger {
     let sealer: VaultSyncAdapter
-    /// Only the log carries this kind yet (ADR 0011, "Phase 2 needs").
-    var admissionEpoch: [UInt8] { [] }
+    /// What its codec opens (`BandRecordMerger.admissionEpoch`; docs/02-architecture.md §7.11).
+    var admissionEpoch: [UInt8] { VaultMetadataCodec.admission.epoch }
+
+    /// Opens the description as the vault's own, leaving this device's write clock alone (`syncAdmitMetadata`). Only a
+    /// failure of the row's is `doesNotOpen`; anything else is the reader's own (`VaultSyncAdapter.admitting`).
+    func admit(_ record: StoredRecord) async throws {
+        try await sealer.admitting(record) { try await sealer.session.syncAdmitMetadata(record) }
+    }
+
+    /// A description names two writes: the one that chose it and the one that carries it.
+    func known(of device: UUID, in record: StoredRecord) async throws -> UInt64 {
+        let chosen = try await sealer.session.syncAdmitMetadata(record).descriptionStamp(carriedBy: record)
+        return max(chosen.device == device ? chosen.version : 0, record.deviceID == device ? record.version : 0)
+    }
+
+    /// A description is never erased by sync, so its erasure says nothing.
+    func known(of device: UUID, inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> UInt64 { 0 }
+
+    func deleters(inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> Set<UUID> { [] }
 
     func merge(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision {
         let incoming = try await sealer.openMetadata(remote)

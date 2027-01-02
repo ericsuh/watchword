@@ -65,8 +65,23 @@ public struct VaultMetadata: Codable, Hashable, Sendable {
 
 public enum VaultMetadataCodec {
     public static let schemaVersion: UInt64 = 1
+    /// The versions this build reads (`BandSyncConfiguration.schemaVersions`); it writes `schemaVersion`.
+    public static let schemaVersions: ClosedRange<UInt64> = 1...schemaVersion
     public static let maximumPayloadLength = 16 << 10
     public static let maximumNameLength = 256
+    /// The longest envelope `RecordCipher.open` is given: the payload and the envelope's header, context and tag.
+    static let maximumEnvelopeLength = maximumPayloadLength + 4096
+    /// Raise it with any change that lets `decode` read a payload an earlier build refused and that none of
+    /// `admission`'s limits names.
+    static let decodingRevision: UInt64 = 1
+
+    /// This build's admission: the values `decode` and `VaultSession.openMetadata` enforce.
+    static var admission: RecordAdmission {
+        RecordAdmission(
+            tag: "WWVA", schemaVersions: schemaVersions,
+            limits: [maximumPayloadLength, maximumEnvelopeLength, maximumNameLength],
+            decodingRevision: decodingRevision)
+    }
 
     public static func encode(_ metadata: VaultMetadata) throws -> [UInt8] {
         let encoder = JSONEncoder()
@@ -315,7 +330,7 @@ extension VaultSession {
         let vaultKey = try Self.vaultKey(opening: row, keys: keys)
         let plaintext = try RecordCipher.open(
             row.envelope, context: Self.metadataContext(row), key: vaultKey.key,
-            maximumLength: VaultMetadataCodec.maximumPayloadLength + 4096)
+            maximumLength: VaultMetadataCodec.maximumEnvelopeLength)
         defer { plaintext.zeroise() }
         // A vault's name: private, but not key material.
         let metadata = try VaultMetadataCodec.decode(plaintext.unprotectedCopy())

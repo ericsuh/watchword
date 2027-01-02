@@ -46,10 +46,10 @@ struct BandFormatTests {
         #expect(Set(parsed.records) == Set(band.records))
     }
 
-    @Test("a band out of canonical order, with trailing bytes, truncated or of a later format is refused")
+    @Test("a band out of canonical order, with bytes after it, truncated or of a later format is refused")
     func hostileBytes() throws {
         let bytes = Self.payload().encoded()
-        #expect(throws: BandFormatError.trailingBytes) { try BandPayload.parse(bytes + [0], allowedKinds: [.item]) }
+        #expect(throws: BandFormatError.trailingBytes) { try BandPayload.parse(bytes + [1], allowedKinds: [.item]) }
         #expect(throws: BandFormatError.truncated) {
             try BandPayload.parse(Array(bytes.dropLast()), allowedKinds: [.item])
         }
@@ -160,7 +160,7 @@ struct BandFormatTests {
         let limit =
             scaled
             ? CappedBandKeyring.maximumBandLength(forCap: cap)
-            : BandSyncConfiguration(schemaVersions: [.item: 1]).maximumBandLength
+            : BandSyncConfiguration(schemaVersions: [.item: 1...1]).maximumBandLength
         #expect(limit == cap + BandObject.maximumSignatureLength + BandObject.containerLength)
         let location = BandLocation(vaultID: Self.vault, device: Self.device, index: 31)
         let keyID = SyncFixtures.deviceC
@@ -213,21 +213,46 @@ struct BandFormatTests {
             band.name + "/",
             band.name.replacingOccurrences(of: "/band/", with: "/log/"),
             band.name.replacingOccurrences(of: "/band/", with: "/retired/"),
+            band.name.replacingOccurrences(of: "/band/", with: "/Scan/"),
         ] {
             #expect(BandLocation(name: bad) == nil, "\(bad)")
         }
     }
 
-    @Test("a band's container round-trips, and a later format is refused")
+    /// The two sets (ADR 0011, "Two sets"): each has names of its own, and a context of its own, so a band of one under
+    /// a name of the other is not what that name says.
+    @Test("a band's set is in its name and in its context")
+    func sets() {
+        let items = BandLocation(vaultID: Self.vault, device: Self.device, index: 2)
+        let scans = BandLocation(vaultID: Self.vault, device: Self.device, index: 2, set: .scanStatus)
+        #expect(scans.name == "vault/\(Self.vault.uuidString)/scan/\(Self.device.uuidString)/02")
+        #expect(BandLocation(name: scans.name) == scans && BandLocation(name: items.name) == items)
+        #expect(items.name != scans.name && items != scans)
+        #expect(!scans.name.hasPrefix(BandLocation.prefix(Self.vault)))
+        #expect(
+            items.envelopeContext(keyID: Self.vault, bandCount: 4, counter: 1)
+                != scans.envelopeContext(keyID: Self.vault, bandCount: 4, counter: 1))
+        #expect(BandSet.allCases.map(\.bandCount) == [32, 4])
+        // Every kind a band carries is in exactly one set, and the sets say the same of it.
+        for kind in BandPayload.recordKinds {
+            #expect(BandSet.allCases.filter { $0.kinds.contains(kind) } == [BandSet(of: kind)].compactMap { $0 })
+        }
+    }
+
+    /// The container's format and band count are outside the signature, so a parse takes them as they are (§7.11, rule
+    /// 6): whether this version reads them is judged only once the signature and the envelope's context vouch for them
+    /// (`AdversarialBandLaterFormatTests`).
+    @Test("a band's container round-trips, and a later format or another count parses with its own")
     func container() throws {
         let object = BandObject(bandCount: 32, counter: 9, signature: [7, 7], envelope: [1, 2, 3])
         #expect(try BandObject.parse(object.serialized()) == object)
         var later = object.serialized()
         later[4] = 9
-        #expect(throws: BandFormatError.laterFormat(9)) { try BandObject.parse(later) }
+        let ofLater = try BandObject.parse(later)
+        #expect(ofLater.format == 9 && ofLater.envelope == object.envelope && ofLater.serialized() == later)
         var odd = object.serialized()
         odd[5] = 33
-        #expect(throws: BandFormatError.unsupportedBandCount(33)) { try BandObject.parse(odd) }
+        #expect(try BandObject.parse(odd).bandCount == 33)
     }
 
     /// Merge gate r3 on PR #24. A band remembered refused for its bytes is read again only when its token or the
@@ -235,7 +260,8 @@ struct BandFormatTests {
     /// and two different sets of values never give the same bytes.
     @Test("the refusal epoch's inputs each move its bytes, and the encoding is injective")
     func refusalInputsMoveTheEpoch() {
-        let base = BandRefusalInputs(configuration: BandSyncConfiguration(schemaVersions: [.item: 1, .scanStatus: 2]))
+        let base = BandRefusalInputs(
+            configuration: BandSyncConfiguration(schemaVersions: [.item: 1...1, .scanStatus: 2...2]))
         var variants: [BandRefusalInputs] = [base]
         func vary(_ change: (inout BandRefusalInputs) -> Void) {
             var inputs = base
@@ -247,14 +273,19 @@ struct BandFormatTests {
         vary { $0.maximumEnvelopeLength += 1 }
         vary { $0.maximumSignatureLength += 1 }
         vary { $0.maximumBandLength += 1 }
+        vary { $0.maximumCopiesPerBand += 1 }
         vary { $0.maximumEntryEnvelopeLength += 1 }
         vary { $0.maximumErasureLength += 1 }
         vary { $0.maximumVersion -= 1 }
         vary { $0.recordKinds.insert(200) }
         vary { $0.ignorableKinds = 10...126 }
         vary { $0.ignorableKinds = 11...127 }
-        vary { $0.schemaVersions[EnvelopeKind.item.rawValue] = 2 }
-        vary { $0.schemaVersions[EnvelopeKind.vaultMetadata.rawValue] = 1 }
+        // Both ends of a kind's range: a build that learns a later version, one that drops an earlier one, and one that
+        // moved from the one to the other.
+        vary { $0.schemaVersions[EnvelopeKind.item.rawValue] = 1...2 }
+        vary { $0.schemaVersions[EnvelopeKind.item.rawValue] = 2...2 }
+        vary { $0.schemaVersions[EnvelopeKind.item.rawValue] = 0...1 }
+        vary { $0.schemaVersions[EnvelopeKind.vaultMetadata.rawValue] = 1...1 }
         // The same number under another field, and a kind moved from one list to the other.
         vary {
             ($0.maximumEntryEnvelopeLength, $0.maximumErasureLength) =
@@ -279,14 +310,16 @@ struct BandFormatTests {
     /// of the next header version).
     @Test("the refusal epoch's inputs are the values the band and envelope checks enforce")
     func refusalInputsAreTheValuesEnforced() throws {
-        var configuration = BandSyncConfiguration(schemaVersions: [.item: 3], bandCount: 16)
+        var configuration = BandSyncConfiguration(schemaVersions: [.item: 2...3], bandCount: 16)
         configuration.maximumBandLength = 12_345
         configuration.maximumVersion = 1 << 40
+        configuration.maximumCopiesPerBand = 7
         let inputs = BandRefusalInputs(configuration: configuration)
         #expect(inputs.bandFormat == BandFormat.version && inputs.envelopeVersion == EnvelopeHeader.currentVersion)
         #expect(inputs.maximumEnvelopeLength == Envelope.maximumLength)
         #expect(inputs.maximumBandLength == 12_345 && inputs.maximumVersion == 1 << 40)
-        #expect(inputs.schemaVersions == [EnvelopeKind.item.rawValue: 3])
+        #expect(inputs.maximumCopiesPerBand == 7)
+        #expect(inputs.schemaVersions == [EnvelopeKind.item.rawValue: 2...3])
         #expect(inputs.recordKinds == Set(BandPayload.recordKinds.map(\.rawValue)))
         #expect(inputs.ignorableKinds == EnvelopeKind.ignorableRawValues)
 
@@ -333,62 +366,56 @@ struct BandFormatTests {
     }
 }
 
-/// P5 (docs/adr/0011-state-based-sync.md, "Tests"): the band assignment is total and stable. Every record ID maps to
-/// exactly one band in 0 to N − 1 under a given key, the same on every device and every run. Here over the fakes'
-/// keyed checksum; production known-answer vectors from Python's `hmac` are phase 2's, with the real keyring.
+/// P5 (docs/adr/0011-state-based-sync.md, "Tests"; docs/02-architecture.md §7.11, rule 2): the band assignment is
+/// total and fixed. Every record ID maps to exactly one band in 0 to N − 1 for its vault, whatever the key, the device
+/// or the time.
 @Suite("Band assignment (P5)")
 struct BandAssignmentTests {
-    @Test(
-        "the reduction is the digest's low bits, so every digest has exactly one band below N", arguments: [16, 32, 64])
-    func reduction(_ count: Int) {
-        #expect(BandFormat.band(ofDigest: 0, bandCount: count) == 0)
-        #expect(BandFormat.band(ofDigest: UInt64.max, bandCount: count) == count - 1)
-        #expect(BandFormat.band(ofDigest: 0x0123_4567_89AB_CDEF, bandCount: count) == 0xEF & (count - 1))
-        #expect(BandFormat.band(ofDigest: UInt64(count) * 1_000_003 + 5, bandCount: count) == 5)
+    /// The assignment is part of the format: a build that placed a record elsewhere would write a band without what the
+    /// band before it held. Known answers, worked by hand: the last byte of the record ID exclusive-or that of the
+    /// vault ID, kept to the low bits of the count.
+    @Test("a record's band is the low bits of the two IDs' last bytes, mixed")
+    func knownAnswers() throws {
+        let vault = try #require(UUID(uuidString: "00000000-0000-4000-8000-00000000003C"))
+        let answers: [(record: String, in16: Int, in32: Int, in256: Int)] = [
+            ("00000000-0000-4000-8000-000000000000", 0xC, 0x1C, 0x3C),
+            ("00000000-0000-4000-8000-0000000000FF", 0x3, 0x03, 0xC3),
+            ("FFFFFFFF-FFFF-4FFF-BFFF-FFFFFFFFFF3C", 0x0, 0x00, 0x00),
+            ("00000000-0000-4000-8000-00000000A7E5", 0x9, 0x19, 0xD9),
+        ]
+        for answer in answers {
+            let id = try #require(UUID(uuidString: answer.record))
+            #expect(BandFormat.band(of: id, vaultID: vault, bandCount: 16) == answer.in16)
+            #expect(BandFormat.band(of: id, vaultID: vault, bandCount: 32) == answer.in32)
+            #expect(BandFormat.band(of: id, vaultID: vault, bandCount: 256) == answer.in256)
+        }
     }
 
     @Test(
-        "every record falls in exactly one band, the same on every device and every call, and every band is used",
-        arguments: [16, 32, 64])
-    func totalAndStable(_ count: Int) async throws {
-        let keys = FakeAccountKeys(seed: 5)
-        let keyID = await keys.addVaultKey(vaultID: SyncFixtures.vault)
-        let a = FakeSyncKeyring(deviceID: SyncFixtures.deviceA, keys: keys)
-        let b = FakeSyncKeyring(deviceID: SyncFixtures.deviceB, keys: keys)
+        "every record falls in one band below N, every band is used, and none holds far more than its share",
+        arguments: [4, 16, 32, 64])
+    func totalAndEven(_ count: Int) {
         var generator = SeededGenerator(seed: TestEnvironment.seed(fallback: 0x5BA4D) &+ UInt64(count))
-        var used: Set<Int> = []
-        for _ in 0..<1_000 {
+        var held: [Int: Int] = [:]
+        for _ in 0..<(count * 100) {
             let id = UUID.random(using: &generator)
-            let first = try await a.bandDigest(of: id, vaultID: SyncFixtures.vault, keyID: keyID)
-            #expect(try await a.bandDigest(of: id, vaultID: SyncFixtures.vault, keyID: keyID) == first)
-            #expect(try await b.bandDigest(of: id, vaultID: SyncFixtures.vault, keyID: keyID) == first)
-            let band = BandFormat.band(ofDigest: first, bandCount: count)
-            #expect((0..<count).contains(band))
-            used.insert(band)
+            held[BandFormat.band(of: id, vaultID: SyncFixtures.vault, bandCount: count), default: 0] += 1
         }
-        #expect(used.count == count)
+        #expect(Set(held.keys) == Set(0..<count))
+        // 100 expected in each; 200 is ten standard deviations away, so no seed of a fair assignment comes near it.
+        #expect(held.values.allSatisfy { $0 < 200 })
     }
 
-    @Test("another key assigns records differently, so a former member cannot tell bands after a rotation")
-    func keyedByTheVaultKey() async throws {
-        let keys = FakeAccountKeys(seed: 6)
-        let first = await keys.addVaultKey(vaultID: SyncFixtures.vault)
-        let second = await keys.addVaultKey(vaultID: SyncFixtures.vault)
-        let keyring = FakeSyncKeyring(deviceID: SyncFixtures.deviceA, keys: keys)
+    @Test("two vaults' assignments of the same records differ where their IDs do")
+    func mixedWithTheVault() throws {
+        let first = try #require(UUID(uuidString: "00000000-0000-4000-8000-000000000001"))
+        let second = try #require(UUID(uuidString: "00000000-0000-4000-8000-000000000002"))
         var generator = SeededGenerator(seed: 0x0A55)
-        var moved = 0
-        for _ in 0..<200 {
+        for _ in 0..<50 {
             let id = UUID.random(using: &generator)
-            let before = try await keyring.bandDigest(of: id, vaultID: SyncFixtures.vault, keyID: first)
-            let after = try await keyring.bandDigest(of: id, vaultID: SyncFixtures.vault, keyID: second)
-            if BandFormat.band(ofDigest: before, bandCount: 32) != BandFormat.band(ofDigest: after, bandCount: 32) {
-                moved += 1
-            }
-        }
-        #expect(moved > 150)
-        await keyring.lock()
-        await #expect(throws: SyncKeyringError.locked) {
-            try await keyring.bandDigest(of: SyncFixtures.deviceA, vaultID: SyncFixtures.vault, keyID: first)
+            #expect(
+                BandFormat.band(of: id, vaultID: first, bandCount: 32)
+                    != BandFormat.band(of: id, vaultID: second, bandCount: 32))
         }
     }
 }

@@ -108,7 +108,7 @@ public struct BandHousehold: Sendable {
             ))
     }
 
-    /// `count` record IDs drawn from `seed`, each in a band of its own under `client`'s current key.
+    /// `count` record IDs drawn from `seed`, each in a band of its own.
     public static func idsInDistinctBands(_ count: Int, of client: BandTestClient, seed: UInt64) async throws -> [UUID]
     {
         var generator = SeededGenerator(seed: seed)

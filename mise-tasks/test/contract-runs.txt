@@ -21,6 +21,7 @@ darwin: run SyncTransport CloudKitTransport
 darwin: contract-declared: SyncTransport CloudKitTransport heldCopies unmet: a record name is unique in its zone, so there is never a second copy to hand over
 any: run BandTransport InMemoryBandTransport
 any: run BandTransport HostileBandTransport
+any: exempt BandTransport SteppedBandTransport: a test double that stops before each call of the transport it wraps
 any: run FileAttributePolicy NoFileAttributePolicy
 any: run FileAttributePolicy RecordingFileAttributePolicy
 darwin: run FileAttributePolicy AppleFileAttributePolicy
@@ -39,6 +40,7 @@ any: run BandStateRows SQLiteRecordStore
 any: exempt RecordStore ReadOnlyRecordStore: it refuses every write and passes every read to the store it wraps
 any: exempt RecordStore DeviceBoundStore: private to the session; it names its device ID in every commit and passes the rest to the store it wraps
 any: exempt RecordStore UnreliableScanStore: a test double of a store whose reads a test makes fail or holds
+any: exempt RecordStore SteppedRecordStore: a test double that stops before each call of the store it wraps
 any: exempt RecordStore ArmedRecordStore: a test double of a store whose next commits a test makes fail
 any: run SyncStateStore InMemorySyncStateStore
 any: run SyncStateStore SQLiteSyncStateStore

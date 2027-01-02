@@ -140,7 +140,7 @@ extension AdversarialBandSyncTests {
     @Test("a revoked signer's passed-over entries never keep an own band's edits from being published")
     func handOnNeverBlocksOwnEdits() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0x9806)
-        let limit = 16 << 10
+        let limit = H.oneStepLimit
         let reader = H.engine(of: a, transport: household.base) { $0.maximumBandLength = limit }
         let m = await household.device(H.randomID(using: &generator))
         let keyID = try await m.keyring.currentKeyID(vaultID: H.vault)
@@ -269,7 +269,7 @@ extension AdversarialBandSyncTests {
         var (household, a, generator) = try await H.passingReader(seed: 0x9808)
         let c = await household.device(H.randomID(using: &generator))
         let (held, read) = (600, 200)
-        guard var state = try await a.stateStore.loadBandState(vaultID: H.vault) else {
+        guard var state = await a.stateStore.loadBandState(vaultID: H.vault, set: .items) else {
             Issue.record("no band state")
             return
         }
@@ -280,7 +280,7 @@ extension AdversarialBandSyncTests {
             state.stash[StashKey(recordID: id, rawKind: entry.rawKind, carriedBy: c.deviceID)] = StashedEntries(
                 counter: 1, records: [entry])
         }
-        try await a.stateStore.saveBandState(state)
+        await a.stateStore.saveBandState(state)
         let index = 7
         var rows: [StoredRecord] = []
         for n in 0..<read {
@@ -340,7 +340,7 @@ extension AdversarialBandSyncTests {
     /// revocation adds a share), and not after its carrier was revoked, when no reader fetches its bands any more and a
     /// later device found one record of two. A band whose read left entries out is now fetched again at the next sync,
     /// until the stash keeps them, and only then accepted; since review finding R7-3, once its carrier's room grew
-    /// (here by a revocation, which also moves the epoch).
+    /// (here as another carrier stopped counting, whose entries a carrier may now hand on beside its own).
     @Test("a band whose entries the stash had no room for is read again until they are kept")
     func stashFullReadAgain() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0xA604)
@@ -353,11 +353,12 @@ extension AdversarialBandSyncTests {
         // Not fetched again while nothing could change what it keeps (review finding R7-3): reported, never accepted.
         let again = try await reader.sync()
         #expect(again.fetched == 0 && again.stashFullWaiting.count == 1)
-        // Room frees: an unrelated device is revoked, and every share doubles.
-        let d = await household.device(H.randomID(using: &generator))
-        try await d.sync()
-        try await reader.sync()
-        await household.keys.retire(device: d.deviceID)
+        // Room frees: another carrier stops counting, so a carrier may hand on a share of its entries beside its own.
+        let dID = H.randomID(using: &generator)
+        let d = await household.statusDevice(dID)
+        try await H.publishStatus([9], H.randomID(using: &generator), version: 1, by: d)
+        #expect(try await reader.sync().passedOver > 0)
+        await household.keys.retire(device: dID)
         let freed = try await reader.sync()
         #expect(freed.stashFull == 0)
         let state = try await reader.currentState()
@@ -378,7 +379,7 @@ extension AdversarialBandSyncTests {
     @Test("what an own band handed on before is never pushed out of it by a later hand-on")
     func earlierHandOnStaysFirst() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0x980B)
-        let limit = 16 << 10
+        let limit = H.oneStepLimit
         let reader = H.engine(of: a, transport: household.base) { $0.maximumBandLength = limit }
         let index = 5
         func entries(of carrier: BandTestClient, count: Int?) async throws -> ([UUID], [UInt8]) {
@@ -498,7 +499,7 @@ extension AdversarialBandSyncTests {
                 fetched.insert(name)
                 return await base.fetch(name, maximumLength: maximumLength, maximumCopies: maximumCopies)
             }
-            func put(_ name: String, contents: [UInt8], expecting: BandChangeToken?) async throws -> BandChangeToken {
+            func put(_ name: String, contents: [UInt8], expecting: BandChangeToken?) async throws -> BandWrite {
                 try await base.put(name, contents: contents, expecting: expecting)
             }
         }
@@ -626,7 +627,7 @@ extension AdversarialBandSyncTests {
     @Test("versions carried beside are fitted after the store's records and never keep an own band unwritten")
     func carriedVersionsAreFitted() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0x9A01)
-        let limit = 16 << 10
+        let limit = H.oneStepLimit
         let reader = H.engine(of: a, transport: household.base) { $0.maximumBandLength = limit }
         let m = await household.device(H.randomID(using: &generator))
         let index = 5
@@ -690,7 +691,7 @@ extension AdversarialBandSyncTests {
         var (household, a, generator) = try await H.passingReader(seed: 0x9A06)
         let m = await household.device(H.randomID(using: &generator))
         let index = 5
-        _ = try await Self.fill(index, of: m, limit: 16 << 10, count: 3, household, using: &generator)
+        _ = try await Self.fill(index, of: m, limit: H.oneStepLimit, count: 3, household, using: &generator)
         #expect(try await a.sync().passedOver == 3)
         try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator), title: "beside"))
         let report = try await a.sync()
@@ -751,7 +752,7 @@ extension AdversarialBandSyncTests {
     @Test("the fit of a hand-on fills exactly the room the store's records leave")
     func fitFillsTheRoomLeft() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0x9A04)
-        let limit = 16 << 10
+        let limit = H.oneStepLimit
         let reader = H.engine(of: a, transport: household.base) { $0.maximumBandLength = limit }
         let m = await household.device(H.randomID(using: &generator))
         let index = 5
@@ -786,7 +787,7 @@ extension AdversarialBandSyncTests {
     @Test("versions carried beside are fitted before entries of a kind this device does not carry")
     func carriedBesideFittedFirst() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0x9A05)
-        let limit = 16 << 10
+        let limit = H.oneStepLimit
         let reader = H.engine(of: a, transport: household.base) { $0.maximumBandLength = limit }
         let m = await household.device(H.randomID(using: &generator))
         let index = 5
@@ -847,7 +848,7 @@ extension AdversarialBandSyncTests {
     @Test("a deferred hand-on is written once there is room, also after an upgrade whose join of it fails")
     func deferredHandOnWrittenAfterUpgrade() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0x9A02)
-        let limit = 16 << 10
+        let limit = H.oneStepLimit
         let reader = H.engine(of: a, transport: household.base) { $0.maximumBandLength = limit }
         let index = 5
         let m = await household.device(H.randomID(using: &generator))
@@ -889,8 +890,10 @@ extension AdversarialBandSyncTests {
         let late = await household.statusDevice(H.randomID(using: &generator))
         try await late.engine.pull()
         #expect(try await H.observations(x, in: late) == [1, 2])
-        // A8: A's band state is lost. The band is read again, and what it carried beside is kept and written again.
+        // A8: A's band state is lost but for which bands it wrote. The band is read again, and what it carried beside
+        // is kept and written again.
         let lost = InMemoryBandStateStore()
+        await household.wroteItself(a.deviceID, in: lost)
         let restored = H.engine(
             of: a, transport: household.base, carrying: true, stateStore: lost, switchboard: MergeSwitch(failing: [x])
         ) { $0.maximumBandLength = limit }
@@ -912,7 +915,7 @@ extension AdversarialBandSyncTests {
     @Test("a deferred hand-on is written once entries refused at an upgrade leave room, with no edit")
     func deferredHandOnWrittenOnceJunkLeaves() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0x9A08)
-        let limit = 16 << 10
+        let limit = H.oneStepLimit
         let reader = H.engine(of: a, transport: household.base) { $0.maximumBandLength = limit }
         let m = await household.device(H.randomID(using: &generator))
         let index = 5
@@ -1181,6 +1184,18 @@ private struct VersionFailingMerger: BandRecordMerger {
     var admissionEpoch: [UInt8] { get async { await base.admissionEpoch } }
 
     func admit(_ record: StoredRecord) async throws { try await base.admit(record) }
+
+    func known(of device: UUID, in record: StoredRecord) async throws -> UInt64 {
+        try await base.known(of: device, in: record)
+    }
+
+    func known(of device: UUID, inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> UInt64 {
+        try await base.known(of: device, inErasure: summary, kind: kind)
+    }
+
+    func deleters(inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> Set<UUID> {
+        try await base.deleters(inErasure: summary, kind: kind)
+    }
 
     func erasureSummary(of record: StoredRecord) async throws -> [UInt8] { try await base.erasureSummary(of: record) }
 

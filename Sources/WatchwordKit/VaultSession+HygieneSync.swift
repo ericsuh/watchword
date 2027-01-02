@@ -10,7 +10,24 @@ import WatchwordSync
 /// The record a vault's synced breach-check results are kept in (`SyncedScanRecord`, kind `scanStatus`).
 public enum ScanStatusCodec {
     public static let schemaVersion: UInt64 = 1
+    /// The versions this build reads (`BandSyncConfiguration.schemaVersions`); it writes `schemaVersion`.
+    public static let schemaVersions: ClosedRange<UInt64> = 1...schemaVersion
     public static let maximumPayloadLength = SyncedScanRecord.maximumEncodedLength
+    /// The longest envelope `RecordCipher.open` is given: the payload and the envelope's header, context and tag.
+    static let maximumEnvelopeLength = maximumPayloadLength + 4096
+    /// Raise it with any change that lets `SyncedScanRecord(decoding:)` read a payload an earlier build refused and
+    /// that none of `admission`'s limits names.
+    static let decodingRevision: UInt64 = 1
+
+    /// This build's admission: the values `SyncedScanRecord(decoding:)` and `VaultSession.openScanStatus` enforce.
+    static var admission: RecordAdmission {
+        RecordAdmission(
+            tag: "WWSA", schemaVersions: schemaVersions,
+            limits: [
+                maximumPayloadLength, maximumEnvelopeLength, SyncedScanRecord.maximumObservations,
+                SyncedScanRecord.maximumResultsPerObservation,
+            ], decodingRevision: decodingRevision)
+    }
 }
 
 // Synced breach-check results (owner decision 10; ADR 0005, amendment of 2026-11-16; docs/02-architecture.md §13.9).
@@ -38,7 +55,7 @@ extension VaultSession {
         let vaultKey = try Self.vaultKey(opening: row, keys: keys)
         let plaintext = try RecordCipher.open(
             row.envelope, context: Self.scanStatusContext(row), key: vaultKey.key,
-            maximumLength: ScanStatusCodec.maximumPayloadLength + 4096)
+            maximumLength: ScanStatusCodec.maximumEnvelopeLength)
         defer { plaintext.zeroise() }
         // Keyed digests and counts, sealed: not key material.
         let record: SyncedScanRecord
@@ -187,10 +204,27 @@ extension VaultSyncAdapter {
 /// A deletion of the record (it goes with its item) erases every observation its author can have seen, those at or
 /// below the tombstone's stamp, and keeps any written after it, so an item kept after a deletion and checked again
 /// keeps its results. Nothing here is the person's data: erasing results costs a check, never anything they wrote.
-struct ScanStatusMerger: RecordMerger {
+struct ScanStatusMerger: BandRecordMerger {
     let sealer: VaultSyncAdapter
-    /// Only the log carries this kind yet (ADR 0011, "Phase 2 needs").
-    var admissionEpoch: [UInt8] { [] }
+    /// What its codec opens (`BandRecordMerger.admissionEpoch`; docs/02-architecture.md §7.11).
+    var admissionEpoch: [UInt8] { ScanStatusCodec.admission.epoch }
+
+    /// Opens the results as their item's, leaving this device's write clock alone (`syncAdmitScanStatus`). Only a
+    /// failure of the row's is `doesNotOpen`; anything else is the reader's own (`VaultSyncAdapter.admitting`).
+    func admit(_ record: StoredRecord) async throws {
+        try await sealer.admitting(record) { try await sealer.session.syncAdmitScanStatus(record) }
+    }
+
+    /// Each observation names the version its device wrote it at, and the row who wrote it.
+    func known(of device: UUID, in record: StoredRecord) async throws -> UInt64 {
+        let observed = try await sealer.session.syncAdmitScanStatus(record).observations[device]?.revision ?? 0
+        return max(observed, record.deviceID == device ? record.version : 0)
+    }
+
+    /// An erasure of these records carries no summary (`erasureSummary`).
+    func known(of device: UUID, inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> UInt64 { 0 }
+
+    func deleters(inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> Set<UUID> { [] }
 
     func merge(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision {
         let incoming = try await sealer.openScanStatus(remote)

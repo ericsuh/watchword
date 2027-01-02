@@ -53,7 +53,7 @@ public enum BandTransportContract {
         if try await transport.fetch(name, maximumLength: 100, maximumCopies: 4) != nil {
             found.append("a missing band fetched")
         }
-        let first = try await transport.put(name, contents: [1, 2, 3], expecting: nil)
+        let first = try await transport.put(name, contents: [1, 2, 3], expecting: nil).token
         let other = BandLocation(vaultID: otherVault, device: deviceB, index: 0).name
         _ = try await transport.put(other, contents: [9], expecting: nil)
         let listing = try await transport.list(prefix: prefix)
@@ -61,13 +61,13 @@ public enum BandTransportContract {
             found.append("listing by prefix gave \(listing)")
         }
         let fetched = try await transport.fetch(name, maximumLength: 100, maximumCopies: 4)
-        if fetched != BandFetch(copies: [[1, 2, 3]], token: first) {
+        if fetched != BandFetch(copies: [[1, 2, 3]], token: first, settled: true) {
             found.append("fetched \(String(describing: fetched))")
         }
         if try await transport.list(prefix: prefix).map(\.token) != [first] {
             found.append("a token moved without a change")
         }
-        let second = try await transport.put(name, contents: [4], expecting: first)
+        let second = try await transport.put(name, contents: [4], expecting: first).token
         if second == first { found.append("a replacement kept the token") }
         if try await transport.list(prefix: prefix).map(\.token) != [second] {
             found.append("the listing did not show the new token")
@@ -80,10 +80,10 @@ public enum BandTransportContract {
         _ transport: any BandTransport, staleWrites: StaleWrites
     ) async throws -> [String] {
         var found: [String] = []
-        let first = try await transport.put(name, contents: [1], expecting: nil)
-        let second = try await transport.put(name, contents: [2], expecting: first)
+        let first = try await transport.put(name, contents: [1], expecting: nil).token
+        let second = try await transport.put(name, contents: [2], expecting: first).token
         do {
-            let third = try await transport.put(name, contents: [3], expecting: first)
+            let third = try await transport.put(name, contents: [3], expecting: first).token
             switch staleWrites {
             case .refused:
                 found.append("a write over a stale token was taken")
@@ -110,9 +110,9 @@ public enum BandTransportContract {
         }
         // A replacement over the current token takes away every copy beside it: the owner joined them first.
         let current = try await transport.fetch(name, maximumLength: 100, maximumCopies: 8)!.token
-        let replaced = try await transport.put(name, contents: [6], expecting: current)
+        let replaced = try await transport.put(name, contents: [6], expecting: current).token
         if try await transport.fetch(name, maximumLength: 100, maximumCopies: 8)
-            != BandFetch(copies: [[6]], token: replaced)
+            != BandFetch(copies: [[6]], token: replaced, settled: true)
         {
             found.append("a replacement over the current token left copies")
         }
@@ -125,7 +125,7 @@ public enum BandTransportContract {
         _ transport: any BandTransport, staleWrites: StaleWrites
     ) async throws -> [String] {
         let other = BandLocation(vaultID: vault, device: deviceB, index: 0).name
-        let token = try await transport.put(other, contents: [1], expecting: nil)
+        let token = try await transport.put(other, contents: [1], expecting: nil).token
         do {
             _ = try await transport.put(name, contents: [2], expecting: token)
             if staleWrites == .refused { return ["a write expecting a band was taken where there is none"] }
@@ -141,7 +141,7 @@ public enum BandTransportContract {
     public static func oneOfTwoReplacementsWins(
         _ transport: any BandTransport, staleWrites: StaleWrites
     ) async throws -> [String] {
-        let token = try await transport.put(name, contents: [0], expecting: nil)
+        let token = try await transport.put(name, contents: [0], expecting: nil).token
         @Sendable func replaces(_ byte: UInt8) async -> Result<UInt8, any Error> {
             do {
                 _ = try await transport.put(name, contents: [byte], expecting: token)

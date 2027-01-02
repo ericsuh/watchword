@@ -14,7 +14,7 @@ import WatchwordSync
 /// merges of the records it names fail (review Info K: what makes a version be carried beside), and `configure` sets
 /// the engine's bounds (a small band or stash).
 public actor BandTestClient {
-    public static let schemaVersions: [EnvelopeKind: UInt64] = [.item: ItemCodec.schemaVersion]
+    public static let schemaVersions: [EnvelopeKind: ClosedRange<UInt64>] = [.item: ItemCodec.schemaVersions]
 
     public nonisolated let deviceID: UUID
     public nonisolated let vaultID: UUID
@@ -76,7 +76,7 @@ public actor BandTestClient {
         configure: (inout BandSyncConfiguration) -> Void
     ) -> BandSyncEngine {
         var schemas = schemaVersions
-        schemas[.scanStatus] = 1
+        schemas[.scanStatus] = 1...1
         var configuration = BandSyncConfiguration(schemaVersions: schemas, bandCount: bandCount)
         configure(&configuration)
         return BandSyncEngine(
@@ -246,10 +246,11 @@ public actor BandTestClient {
     /// A validly sealed and signed band of this device at `index`, holding `records` as given, at `counter`: what a
     /// device of the account (a buggy client, or a member planting junk under its own name) could upload. With
     /// `counters` it carries that table instead of one naming only this band, and with `passedOver` those entries of
-    /// kinds the band's readers may not carry.
+    /// kinds the band's readers may not carry. With `format` it is a band of that format, as a later build of this
+    /// device would name it in its container and in the context it signs (`BandObject`, "What never changes").
     public func signedBand(
         index: Int, counter: UInt64, records: [BandRecord], counters: [UInt64]? = nil,
-        passedOver: [OpaqueBandRecord] = []
+        passedOver: [OpaqueBandRecord] = [], format: UInt8 = BandFormat.version
     ) async throws -> [UInt8] {
         let location = BandLocation(vaultID: vaultID, device: deviceID, index: index)
         var table = counters ?? Array(repeating: 0, count: bandCount)
@@ -260,17 +261,17 @@ public actor BandTestClient {
         let keyID = try await keyring.currentKeyID(vaultID: vaultID)
         let envelope = try await keyring.sealBand(
             payload.encoded(),
-            context: location.envelopeContext(keyID: keyID, bandCount: bandCount, counter: counter))
+            context: location.envelopeContext(
+                keyID: keyID, format: format, bandCount: bandCount, counter: counter))
         let signature = try await keyring.signBand(
             BandObject.signedMessage(name: location.name, envelope: envelope), author: deviceID)
-        return BandObject(bandCount: bandCount, counter: counter, signature: signature, envelope: envelope)
-            .serialized()
+        return BandObject(
+            format: format, bandCount: bandCount, counter: counter, signature: signature, envelope: envelope
+        ).serialized()
     }
 
-    /// The band `recordID` falls in under the vault's current key.
+    /// The band `recordID` is in on every device of the vault.
     public func band(of recordID: UUID) async throws -> Int {
-        let keyID = try await keyring.currentKeyID(vaultID: vaultID)
-        return BandFormat.band(
-            ofDigest: try await keyring.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID), bandCount: bandCount)
+        BandFormat.band(of: recordID, vaultID: vaultID, bandCount: bandCount)
     }
 }

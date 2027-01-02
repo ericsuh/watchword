@@ -196,11 +196,11 @@ struct BandPassedOverTests {
             #expect(try await a.sync().recordsRefused.isEmpty)
         }
         let state = try await a.state()
-        #expect(state.handedOn.isSuperset(of: [n1ID, n2ID]))
+        #expect(state.counted[n1ID] == nil && state.counted[n2ID] == nil)
         #expect(state.stash.keys.map(\.carriedBy).filter { $0 != a.deviceID }.count == 2)
         // A's band carries both carriers' entries side by side: neither displaces the other.
-        let written = try await a.engine.opaqueContents(
-            of: try await a.band(of: recordID), keyID: try await a.keyring.currentKeyID(vaultID: H.vault), state: state)
+        let written = await a.engine.opaqueContents(
+            of: try await a.band(of: recordID), state: state)
         #expect(written.map(\.version) == [1, 2] || written.map(\.version) == [2, 1])
         let after = (await bandsOf(n1ID), await bandsOf(n2ID))
         #expect(after.0 == before.0 && after.1 == before.1)
@@ -236,12 +236,12 @@ struct BandPassedOverTests {
                 index: index, counter: 50,
                 records: [junk, good].map { BandRecord(key: Self.key(recordID), row: $0, erasure: nil) }))
         #expect(try await a.sync().passedOver == 2)
-        var planted = try #require(try await a.stateStore.loadBandState(vaultID: H.vault))
+        var planted = try #require(try await a.stateStore.loadBandState(vaultID: H.vault, set: .items))
         let goodRecord = BandRecord(key: Self.key(recordID), row: good, erasure: nil)
         planted.quarantine.insert(QuarantinedRecord(record: goodRecord, carriedBy: H.randomID(using: &ids)))
         await a.stateStore.tamper(vaultID: H.vault, planted)
         var schemas = BandTestClient.schemaVersions
-        schemas[.scanStatus] = 1
+        schemas[.scanStatus] = 1...1
         let upgraded = BandSyncEngine(
             vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore, transport: household.base,
             keyring: a.keyring, merger: StatusJoinMerger(keyring: a.keyring),
@@ -347,10 +347,11 @@ struct BandPassedOverTests {
     }
 
     /// Review finding NEW-6: U5's jump bound is for other carriers' entries; this device's own band holds what it
-    /// handed on. A's sync state is lost (its store kept); its own band is then the only carrier of a revoked
-    /// carrier's version 2^21, which A reached in two steps, and is far beyond what its store holds. A reads it back,
-    /// and writes it on when it next writes that band.
-    @Test("a device whose sync state was lost keeps what its own band handed on, whatever its version")
+    /// handed on. Of A's sync state only which bands it wrote is left (A8; with that gone too, A is another device,
+    /// §7.11, rule 7); its own band is then the only carrier of a revoked carrier's version 2^21, which A reached in
+    /// two steps, and is far beyond what its store holds. A reads it back, and writes it on when it next writes that
+    /// band.
+    @Test("a device whose stash was lost keeps what its own band handed on, whatever its version")
     func ownBandEntryBeyondTheJumpIsKept() async throws {
         var (household, a, generator) = try await Self.reader(seed: 0x907C)
         let recordID = H.randomID(using: &generator)
@@ -367,6 +368,7 @@ struct BandPassedOverTests {
         let restored = BandTestClient(
             deviceID: a.deviceID, vaultID: H.vault, keys: household.keys, transport: household.base,
             bandCount: a.bandCount, store: a.store)
+        await household.wroteItself(a.deviceID, in: restored.stateStore)
         let report = try await restored.pull()
         #expect(report.recordsRefused.isEmpty)
         #expect(
@@ -414,7 +416,9 @@ struct BandPassedOverTests {
         try await Self.write([lower, higher], by: c, counter: 2, in: household)
         #expect(try await a.sync().passedOver == 2)
         var schemas = BandTestClient.schemaVersions
-        schemas[.scanStatus] = 1
+        schemas[.scanStatus] = 1...1
+        // Some of the kind is held already, so U5's bound for it is the store's and not a first read's (Z25).
+        try await BandRetirementTests.holdStatus(a, using: &generator)
         let upgraded = BandSyncEngine(
             vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore, transport: household.base,
             keyring: a.keyring, merger: StatusJoinMerger(keyring: a.keyring),
@@ -430,21 +434,18 @@ struct BandPassedOverTests {
             ])
     }
 
-    /// Review finding R5-5, after a loss of the sync state (A8 restoring an older file, or a reinstall that keeps the
-    /// store). Two devices were revoked here before G and R wrote, so each of their shares was three of one carrier's;
-    /// each wrote three entries, and A's own band carries all six once G and R are revoked too. Its state lost, A reads
-    /// its own band back; the share used to apply to this device's own band too (five, for the four devices revoked
-    /// here), so the entries past it were dropped, and the next write of the band, the only one left carrying them,
-    /// lost them. This device's own band is bounded by what it may write (`maximumBandLength` a band), so it has no
-    /// share.
-    @Test("a device whose sync state was lost keeps every entry its own band handed on, past any share")
+    /// Review finding R5-5, after a loss of all of the sync state but which bands A wrote (A8). G and R each wrote as
+    /// many entries as a carrier's share holds, three, and A's own band carries all six once G and R are revoked. Its
+    /// stash lost, A reads its own band back; the share used to apply to this device's own band too, so the entries
+    /// past it were dropped, and the next write of the band, the only one left carrying them, lost them. This device's
+    /// own band is bounded by what it may write (`maximumBandLength` a band), so it has no share.
+    @Test("a device whose stash was lost keeps every entry its own band handed on, past any share")
     func ownBandHasNoShare() async throws {
         var (household, a, generator) = try await Self.reader(seed: 0x9805)
         let capped = { (stateStore: InMemoryBandStateStore?) in
-            H.engine(of: a, transport: household.base, stateStore: stateStore) { $0.maximumStashedPerDevice = 1 }
+            H.engine(of: a, transport: household.base, stateStore: stateStore) { $0.maximumStashedPerDevice = 3 }
         }
         let reader = capped(nil)
-        for _ in 0..<2 { await household.keys.retire(device: H.randomID(using: &generator)) }
         let first = H.randomID(using: &generator)
         let index = try await a.band(of: first)
         var ids = [first]
@@ -468,7 +469,9 @@ struct BandPassedOverTests {
             await household.keys.retire(device: retired)
             try await reader.sync()
         }
-        let restored = capped(InMemoryBandStateStore())
+        let states = InMemoryBandStateStore()
+        await household.wroteItself(a.deviceID, in: states)
+        let restored = capped(states)
         let pulled = try await restored.pull()
         #expect(pulled.stashFull == 0)
         try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator)))
@@ -480,10 +483,11 @@ struct BandPassedOverTests {
 
     /// Review finding R5-5, a second-generation hand-on. A, of the earlier version, hands on two revoked carriers'
     /// entries in its own band: four entries, more than one carrier's share. B, of the earlier version too, enrols
-    /// after their revocation and reads A's band, the only one carrying them; then A is revoked. B's share for A used
-    /// to be one carrier's, so B dropped what was past it and its hand-on of A lost it. A carrier may hand on a share
-    /// for itself and one for each revoked device, so that is its share.
-    @Test("a device handing on a carrier that handed on others keeps all it carried, within their shares")
+    /// after their revocation and reads A's band, the only one carrying them; then A is revoked, and B hands on all of
+    /// it. What bounds A is one carrier's share, whoever A had the entries from: B never read G's or R's bands, so
+    /// nothing it holds says how many A speaks for. Past the share the entries stay in A's band, the band is not
+    /// accepted, and every sync says so while A counts (`stashFull`, `stashFullIsReported`).
+    @Test("a device handing on a carrier that handed on others keeps all it carried, within its share")
     func secondGenerationHandOnKeepsEveryShare() async throws {
         var (household, a, generator) = try await Self.reader(seed: 0x9808)
         let first = H.randomID(using: &generator)
@@ -508,7 +512,7 @@ struct BandPassedOverTests {
             try await a.sync()
         }
         let b = await household.device(H.randomID(using: &generator))
-        let capped = H.engine(of: b, transport: household.base) { $0.maximumStashedPerDevice = 3 }
+        let capped = H.engine(of: b, transport: household.base) { $0.maximumStashedPerDevice = 4 }
         let read = try await capped.sync()
         #expect(read.passedOver == 4 && read.stashFull == 0)
         await household.keys.retire(device: a.deviceID)

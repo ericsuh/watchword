@@ -27,6 +27,18 @@ private struct ForeignAdmitMerger: BandRecordMerger {
         try await base.admit(record)
     }
 
+    func known(of device: UUID, in record: StoredRecord) async throws -> UInt64 {
+        try await base.known(of: device, in: record)
+    }
+
+    func known(of device: UUID, inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> UInt64 {
+        try await base.known(of: device, inErasure: summary, kind: kind)
+    }
+
+    func deleters(inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> Set<UUID> {
+        try await base.deleters(inErasure: summary, kind: kind)
+    }
+
     func erasureSummary(of record: StoredRecord) async throws -> [UInt8] { try await base.erasureSummary(of: record) }
 
     func resolveErasure(_ summary: [UInt8], of record: StoredRecord, above version: UInt64) async throws
@@ -115,6 +127,18 @@ private struct ScriptedMerger: BandRecordMerger {
         try await base.admit(record)
     }
 
+    func known(of device: UUID, in record: StoredRecord) async throws -> UInt64 {
+        try await base.known(of: device, in: record)
+    }
+
+    func known(of device: UUID, inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> UInt64 {
+        try await base.known(of: device, inErasure: summary, kind: kind)
+    }
+
+    func deleters(inErasure summary: [UInt8], kind: EnvelopeKind) async throws -> Set<UUID> {
+        try await base.deleters(inErasure: summary, kind: kind)
+    }
+
     func erasureSummary(of record: StoredRecord) async throws -> [UInt8] { try await base.erasureSummary(of: record) }
 
     func resolveErasure(_ summary: [UInt8], of record: StoredRecord, above version: UInt64) async throws
@@ -146,9 +170,13 @@ private actor CallTripKeyring: BandKeyring {
     struct Unnamed: Error {}
 
     let base: FakeSyncKeyring
+    private var pass: any BandKeyring
     private var armed: (call: Call, error: any Error & Sendable)?
 
-    init(base: FakeSyncKeyring) { self.base = base }
+    init(base: FakeSyncKeyring) {
+        self.base = base
+        pass = base
+    }
 
     func arm(_ call: Call, _ error: any Error & Sendable) { armed = (call, error) }
 
@@ -158,23 +186,25 @@ private actor CallTripKeyring: BandKeyring {
         throw armed.error
     }
 
-    func currentKeyID(vaultID: UUID) async throws -> UUID { try await base.currentKeyID(vaultID: vaultID) }
-
-    func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
-        try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+    /// One engine, and so one pass, at a time.
+    func bound() async -> any BandKeyring {
+        pass = await base.bound()
+        return self
     }
 
+    func currentKeyID(vaultID: UUID) async throws -> UUID { try await pass.currentKeyID(vaultID: vaultID) }
+
     func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
-        try await base.sealBand(payload, context: context)
+        try await pass.sealBand(payload, context: context)
     }
 
     func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
         try trip(.open)
-        return try await base.openBand(envelope, context: context)
+        return try await pass.openBand(envelope, context: context)
     }
 
     func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
-        try await base.signBand(message, author: author)
+        try await pass.signBand(message, author: author)
     }
 
     func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
@@ -182,8 +212,7 @@ private actor CallTripKeyring: BandKeyring {
         try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
     }
 
-    func retiredAuthors(vaultID: UUID) async -> Set<UUID> { await base.retiredAuthors(vaultID: vaultID) }
-    func trustedAuthors(vaultID: UUID) async -> Set<UUID> { await base.trustedAuthors(vaultID: vaultID) }
+    func trustedAuthors(vaultID: UUID) async -> BandTrust { await base.trustedAuthors(vaultID: vaultID) }
     func verificationEpoch(vaultID: UUID) async -> [UInt8] { await base.verificationEpoch(vaultID: vaultID) }
 }
 
@@ -260,10 +289,10 @@ extension AdversarialBandSyncTests {
         let engine = Self.admittingEngine(of: a, household: household, switchboard: switchboard)
         try await engine.sync()
         let second = await household.device(a.deviceID)
-        try await second.pull()
+        try await household.pullAsItself(second)
         let y = try await H.id(inBand: 5, of: a, using: &generator)
         try await second.save(H.login(y, title: "the second installation's"))
-        #expect(try await second.sync().bandsWritten.contains(5))
+        #expect(try await household.syncAsItself(second, of: a).bandsWritten.contains(5))
         let location = BandLocation(vaultID: H.vault, device: a.deviceID, index: 5)
         await switchboard.fail([y])
         let z = try await H.id(inBand: 5, of: a, using: &generator)
@@ -321,6 +350,7 @@ extension AdversarialBandSyncTests {
             location.name,
             contents: try await a.signedBand(
                 index: index, counter: counter, records: [BandRecord(key: row.key, row: row, erasure: nil)]))
+        await household.wroteItself(a.deviceID, in: a.stateStore)
         let copy = await household.base.allObjects[location.name]
         await switchboard.fail([far])
         try await a.save(H.login(near, title: "the edit that dirties the band"))
@@ -368,10 +398,10 @@ extension AdversarialBandSyncTests {
             configure: configure)
         try await engine.sync()
         let second = await household.device(a.deviceID)
-        try await second.pull()
+        try await household.pullAsItself(second)
         let y = try await H.id(inBand: 5, of: a, using: &generator)
         try await second.save(H.login(y, title: "the second installation's"))
-        #expect(try await second.sync().bandsWritten.contains(5))
+        #expect(try await household.syncAsItself(second, of: a).bandsWritten.contains(5))
         let z = try await H.id(inBand: 5, of: a, using: &generator)
         try await a.save(H.login(z, title: "this installation's"))
         return (engine, y, z, BandLocation(vaultID: H.vault, device: a.deviceID, index: 5))
@@ -514,8 +544,8 @@ extension AdversarialBandSyncTests {
 
     /// Review finding R13-3. Threat: none; a keyring outside its contract, whose `verifyBand` or `openBand` fails with
     /// an error its port does not name while a publish joins this device's own band. R12-3 made such an error stop the
-    /// sync at the band digest only: from these two calls it refused the copy, which then counted as read, and the
-    /// publish wrote the band over it unread (P3). The keyring's failure now stops the sync, as at the digest: the
+    /// sync where a record was placed only: from these two calls it refused the copy, which then counted as read, and the
+    /// publish wrote the band over it unread (P3). The keyring's failure now stops the sync: the
     /// copies on the transport are as they were, nothing is refused or remembered, and the next sync writes the band
     /// with both installations' items. In PR #24's engine the stop was thrown (`BandSyncError.keyringFailure`, a case
     /// PR #25 removed); it ends the pass with a report (`endsPass`, `stoppedBy == .other`; the merge of round 13), so
@@ -574,9 +604,9 @@ extension AdversarialBandSyncTests {
         try await a.save(H.login(y, title: "this installation's"))
         try await engine.sync()
         let second = await household.device(a.deviceID)
-        try await second.pull()
+        try await household.pullAsItself(second)
         try await second.save(H.login(y, title: "the second installation's"))
-        try await second.sync()
+        try await household.syncAsItself(second, of: a)
         let secondsRow = try #require(await second.store.record(RecordKey(recordID: y, kind: .item)))
         await merging.fail([y])
         let z = try await H.id(inBand: 5, of: a, using: &generator)
@@ -595,38 +625,6 @@ extension AdversarialBandSyncTests {
             try await engine.currentState().stash[
                 StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)])
         #expect(slot.records.count == 1 && slot.opened == slot.records)
-    }
-
-    /// Review finding R13-6 (`digestUnknownKeyFails`). The adversary is the reader's own circumstances: asked for a
-    /// record's band under a key it does not hold, the keyring answers `unknownKey`, which its port names. That is a
-    /// deferral, never the keyring's failure: the band is left for a later sync, nothing is refused, kept aside or
-    /// remembered, and the sync goes on; the next pull joins the record.
-    @Test("a band digest under a key the keyring does not hold defers the band, and the sync goes on")
-    func digestOfAnUnheldKeyDefersTheBand() async throws {
-        let household = await H.make(2)
-        let (a, b) = (household.devices[0], household.devices[1])
-        try await household.settle()
-        var generator = SeededGenerator(seed: 0x5363)
-        let keyring = DigestTripKeyring(base: a.keyring)
-        let engine = Self.admittingEngine(
-            of: a, household: household, switchboard: MergeSwitch(failing: []), keyring: keyring)
-        try await engine.sync()
-        let x = UUID.seeded(using: &generator)
-        try await b.save(H.login(x, title: "B's"))
-        try await b.sync()
-        let name = BandLocation(vaultID: H.vault, device: b.deviceID, index: try await b.band(of: x)).name
-        let accepted = try await engine.currentState().accepted[name]
-        await keyring.arm(x, .unknownKey)
-
-        let report = try await engine.pull()
-        #expect(report.deferred.contains(name) && report.rejected.isEmpty && report.recordsRefused.isEmpty)
-        let state = try await engine.currentState()
-        #expect(state.accepted[name] == accepted && state.refused[name] == nil && state.quarantine.isEmpty)
-        await #expect(throws: (any Error).self) { try await a.item(x) }
-
-        let next = try await engine.pull()
-        #expect(next.fetched == 1)
-        #expect(try await a.item(x).title == "B's")
     }
 
     /// Review finding R13-6 (`parkingLockStashes`), and PR #25's K5-2 for the engine's parking loop. The adversary is
@@ -660,6 +658,7 @@ extension AdversarialBandSyncTests {
             location.name,
             contents: try await a.signedBand(
                 index: index, counter: counter, records: [BandRecord(key: row.key, row: row, erasure: nil)]))
+        await household.wroteItself(a.deviceID, in: a.stateStore)
         let copy = await household.base.allObjects[location.name]
         await admitting.fail([far])
         try await a.save(H.login(near, title: "the edit that dirties the band"))
@@ -715,7 +714,7 @@ extension AdversarialBandSyncTests {
         }
         try await engine.sync()
         let second = await household.device(a.deviceID)
-        try await second.pull()
+        try await household.pullAsItself(second)
         let y = try await H.id(inBand: 5, of: a, using: &generator)
         await admitting.fail([y])
         let location = BandLocation(vaultID: H.vault, device: a.deviceID, index: 5)
@@ -724,7 +723,7 @@ extension AdversarialBandSyncTests {
         var edits: [UUID] = []
         for round in 1...5 {
             try await second.save(H.login(y, title: "the second installation's, \(round)"))
-            try await second.sync()
+            try await household.syncAsItself(second, of: a)
             let secondsRow = try #require(await second.store.record(key))
             let edit = try await H.id(inBand: 5, of: a, using: &generator)
             try await a.save(H.login(edit, title: "this installation's, \(round)"))
@@ -744,7 +743,7 @@ extension AdversarialBandSyncTests {
                 #expect(band.records.contains { $0.row == secondsRow }, "round \(round)")
             }
         }
-        let quiet = (try await engine.sync(), try await second.sync())
+        let quiet = (try await engine.sync(), try await household.syncAsItself(second, of: a))
         #expect(!quiet.0.bandsWritten.contains(5) && !quiet.1.bandsWritten.contains(5))
         #expect(try await engine.currentState().stash[slot]?.records.count == 2)
 
@@ -755,7 +754,7 @@ extension AdversarialBandSyncTests {
         #expect(try await a.item(y).title == "the second installation's, 5")
         for _ in 0..<2 {
             try await engine.sync()
-            try await second.sync()
+            try await household.syncAsItself(second, of: a)
         }
         #expect(try await engine.currentState().stash[slot] == nil)
         #expect(try await a.item(y).title == "the second installation's, 5")
@@ -798,6 +797,7 @@ extension AdversarialBandSyncTests {
             location.name,
             contents: try await a.signedBand(
                 index: index, counter: counter, records: [BandRecord(key: row.key, row: row, erasure: nil)]))
+        await household.wroteItself(a.deviceID, in: a.stateStore)
         let copy = await household.base.allObjects[location.name]
         await admitting.fail([far])
         try await a.save(H.login(near, title: "the edit that dirties the band"))
@@ -899,7 +899,7 @@ extension AdversarialBandSyncTests {
         try await engine.sync()
         let second = await household.device(a.deviceID)
         await second.upgrade()
-        try await second.pull()
+        try await household.pullAsItself(second)
         let y = try await H.id(inBand: 5, of: a, using: &generator)
         let k = try await H.id(inBand: 5, of: a, using: &generator)
         let key = RecordKey(recordID: y, kind: .item)
@@ -907,7 +907,7 @@ extension AdversarialBandSyncTests {
         // Y's first version fills the share of one, and its second passes it: band 5 is held by the second round.
         for round in 1...2 {
             try await second.save(H.login(y, title: "the second installation's, \(round)"))
-            try await second.sync()
+            try await household.syncAsItself(second, of: a)
             let report = try await engine.sync()
             #expect(report.stoppedBy == nil && !report.locked, "round \(round)")
             #expect(report.ownStashFull == (round == 1 ? [] : [key]), "round \(round)")
@@ -915,7 +915,7 @@ extension AdversarialBandSyncTests {
         let statusSlot = StashKey(recordID: k, rawKind: EnvelopeKind.scanStatus.rawValue, carriedBy: a.deviceID)
         for observation in UInt8(1)...3 {
             try await second.observe(observation, of: k)
-            #expect(try await second.sync().bandsWritten.contains(5))
+            #expect(try await household.syncAsItself(second, of: a).bandsWritten.contains(5))
             let report = try await engine.sync()
             #expect(report.stoppedBy == nil && !report.locked, "observation \(observation)")
             #expect(!report.bandsWritten.contains(5) && report.ownStashFull == [key], "observation \(observation)")
@@ -943,11 +943,11 @@ extension AdversarialBandSyncTests {
         try await household.settle()
         var generator = SeededGenerator(seed: 0x5402)
         let second = await household.device(a.deviceID)
-        try await second.pull()
+        try await household.pullAsItself(second)
         let y = try await H.id(inBand: 5, of: a, using: &generator)
         let key = RecordKey(recordID: y, kind: .item)
         try await second.save(H.login(y, title: "the second installation's, 1"))
-        try await second.sync()
+        try await household.syncAsItself(second, of: a)
         let first = try #require(await second.store.record(key))
         let length = OpaqueBandRecord(BandRecord(key: key, row: first, erasure: nil)).storedLength
         let admitting = MergeSwitch(failing: [y])
@@ -960,12 +960,13 @@ extension AdversarialBandSyncTests {
         }
         let slot = StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)
 
+        try await a.save(H.login(try await H.id(inBand: 5, of: a, using: &generator), title: "this installation's own"))
         let kept = try await engine.sync()
         #expect(kept.bandsWritten.contains(5) && kept.ownStashFull.isEmpty)
         #expect(try await engine.currentState().stash[slot]?.records.count == 1)
 
         try await second.save(H.login(y, title: "the second installation's, 2"))
-        try await second.sync()
+        try await household.syncAsItself(second, of: a)
         let held = try await engine.sync()
         #expect(!held.bandsWritten.contains(5) && held.ownStashFull == [key])
         #expect(try await engine.currentState().stash[slot]?.records.count == 1)
@@ -997,11 +998,11 @@ extension AdversarialBandSyncTests {
         try await engine.sync()
         let second = await household.device(a.deviceID)
         await second.upgrade()
-        try await second.pull()
+        try await household.pullAsItself(second)
         try await second.save(H.login(m, title: "the second installation's"))
         let k = try await H.id(inBand: 5, of: a, using: &generator)
         try await second.observe(1, of: k)
-        try await second.sync()
+        try await household.syncAsItself(second, of: a)
         await merging.fail([m])
         try await engine.sync()
         let before = try await engine.currentState()
@@ -1015,7 +1016,8 @@ extension AdversarialBandSyncTests {
         let y = try await H.id(inBand: 6, of: a, using: &generator)
         await admitting.fail([y])
         try await second.save(H.login(y, title: "the second installation's"))
-        try await second.sync()
+        try await household.syncAsItself(second, of: a)
+        try await a.save(H.login(try await H.id(inBand: 6, of: a, using: &generator), title: "this installation's own"))
         let report = try await engine.sync()
         #expect(report.bandsWritten.contains(6) && report.ownStashFull.isEmpty)
         let slot = try #require(
@@ -1045,9 +1047,33 @@ extension AdversarialBandSyncTests {
         case stashCommit
         /// The commit of a publish's join of its own band's copy, a publish alone (review K7-3's gaps).
         case publishJoinCommit
-        /// The read of a kind's rows by `contents`, the first read a publish makes after its own band's join commits
-        /// (review K7-3's gaps).
-        case contents
+    }
+
+    /// Threat: none; a large vault. A publish reads the store once, before its first band: a read for each of its 32
+    /// bands would be the whole vault 32 times. Here every read after its own band's join fails, and the band it
+    /// writes still holds what the join brought.
+    @Test("a publish reads each kind's rows once, and writes what its own join brought all the same")
+    func publishReadsTheStoreOnce() async throws {
+        let household = await H.make(2)
+        let a = household.devices[0]
+        try await household.settle()
+        let store = TrippingRecordStore(base: a.store)
+        let engine = Self.admittingEngine(
+            of: a, household: household, switchboard: MergeSwitch(failing: []), store: store)
+        try await engine.sync()
+        var generator = SeededGenerator(seed: 0x6B21)
+        let second = await household.device(a.deviceID)
+        try await household.pullAsItself(second)
+        let y = try await H.id(inBand: 5, of: a, using: &generator)
+        try await second.save(H.login(y, title: "the second installation's"))
+        #expect(try await household.syncAsItself(second, of: a).bandsWritten.contains(5))
+        let own = try await H.id(inBand: 5, of: a, using: &generator)
+        try await a.save(H.login(own, title: "this installation's"))
+        await store.armReadsAfterCommit(UnknownStoreFailure())
+        let report = try await engine.publish()
+        #expect(report.stoppedBy == nil && report.bandsWritten.contains(5))
+        let band = try #require(try await household.publishedBand(of: a, index: 5))
+        #expect(Set(band.records.map(\.key.recordID)).isSuperset(of: [y, own]))
     }
 
     /// Review K6-2. Threat: none; a record store (phase 2's production adapters) that answers outside its port's
@@ -1057,10 +1083,10 @@ extension AdversarialBandSyncTests {
     /// failure had two outcomes by call site, and the docs claimed a third. It is a stop at every call a pull or
     /// publish makes: the high water's read, a band's commit (all or nothing, so nothing of the band is applied or
     /// remembered), the publish's scan, and the settling of a pending deletion at load. `erase`, which has no stop,
-    /// throws the store's error as it was. Once the store answers, the sync completes. Review K7-3 found three calls
-    /// with no case of their own: the stash join's commit (the version stays stashed), the publish's join of its own
-    /// band (whose report the stop used to discard) and `contents` alone (after that join committed): each is a stop,
-    /// and nothing is written.
+    /// throws the store's error as it was. Once the store answers, the sync completes. Review K7-3 found calls with no
+    /// case of their own: the stash join's commit (the version stays stashed) and the publish's join of its own band
+    /// (whose report the stop used to discard): each is a stop, and nothing is written. After that join a publish reads
+    /// no kind's rows again (`publishReadsTheStoreOnce`).
     @Test(
         "a record store error of no known type stops the sync with a report at every record store call",
         arguments: StoreCall.allCases)
@@ -1130,12 +1156,14 @@ extension AdversarialBandSyncTests {
         case .stashCommit:
             try await engine.pull()
             let second = await household.device(a.deviceID)
-            try await second.pull()
+            try await household.pullAsItself(second)
             let y = try await H.id(inBand: 5, of: a, using: &generator)
             let yKey = RecordKey(recordID: y, kind: .item)
             let slot = StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)
             try await second.save(H.login(y, title: "the second installation's"))
-            try await second.sync()
+            try await household.syncAsItself(second, of: a)
+            try await a.save(
+                H.login(try await H.id(inBand: 5, of: a, using: &generator), title: "this installation's own"))
             await switchboard.fail([y])
             #expect(try await engine.sync().unopenedHeld.contains(yKey))
             #expect(try await engine.currentState().stash[slot]?.records.count == 1)
@@ -1152,27 +1180,22 @@ extension AdversarialBandSyncTests {
             await store.disarm()
             #expect(try await engine.sync().bandsWritten.contains(5))
             #expect(try await a.item(y).title == "the second installation's")
-        case .publishJoinCommit, .contents:
+        case .publishJoinCommit:
             try await engine.pull()
             let second = await household.device(a.deviceID)
-            try await second.pull()
+            try await household.pullAsItself(second)
             let y = try await H.id(inBand: 5, of: a, using: &generator)
             let yKey = RecordKey(recordID: y, kind: .item)
             try await second.save(H.login(y, title: "the second installation's"))
-            #expect(try await second.sync().bandsWritten.contains(5))
+            #expect(try await household.syncAsItself(second, of: a).bandsWritten.contains(5))
             try await a.save(H.login(try await H.id(inBand: 5, of: a, using: &generator), title: "this installation's"))
             let objects = await household.base.allObjects
-            if call == .publishJoinCommit {
-                await store.armCommits(UnknownStoreFailure())
-            } else {
-                await store.armReadsAfterCommit(UnknownStoreFailure())
-            }
+            await store.armCommits(UnknownStoreFailure())
             let report = try await engine.publish()
             #expect(report.stoppedBy == .other && !report.locked && report.bandsWritten.isEmpty)
             #expect(report.fetched == 1)
             #expect(await household.base.allObjects == objects)
-            // `contents` fails after the join committed: Y is in the store, and band 5 is not written without it.
-            #expect((await a.store.record(yKey) != nil) == (call == .contents))
+            #expect(await a.store.record(yKey) == nil)
             await store.disarm()
             #expect(try await engine.sync().bandsWritten.contains(5))
             let band = try #require(try await household.publishedBand(of: a, index: 5))
@@ -1185,44 +1208,6 @@ extension AdversarialBandSyncTests {
         #expect(try await a.item(x).title == "B's")
     }
 
-    /// Review K6-4 (`catchAllStashIntoState`), on the engine's record loop, as the merge of PR #24's round 20 leaves it
-    /// (review K9's residual). The threat is R13-2's second installation under this device's ID, whose version Y of an
-    /// item in band 5 this installation reads; here the keyring's digest of Y, at `checkBand`, answers with an error of
-    /// a type the engine knows that is neither a stop, a deferral nor a number (`mergeFailed`, outside the keyring's
-    /// contract). Until this merge that reached the record loop's catch-all not opened, and Y was kept in the stash
-    /// under this device, unopened, and named for the digest's answer
-    /// (`knownKeyringErrorBeforeAdmissionStashesTheVersion`, which pinned that the catch-all kept Y in the state the
-    /// band's join saves, `next`). The band has opened under that key, so an answer about it that is not a number is
-    /// the keyring's failure (`checkedBand`): the pull stops, reported (`stoppedBy == .other`), with Y neither named,
-    /// kept aside nor stashed, the band not remembered (its token as it was), and nothing joined. Once the digest
-    /// answers, the next sync joins band 5 whole and writes it holding Y. The not-opened catch-all branch is now
-    /// reached by no port (defence in depth).
-    @Test("an own band's version a keyring error of a known type kept from opening stops the pull and is kept nowhere")
-    func knownKeyringErrorBeforeAdmissionStopsTheSync() async throws {
-        let household = await H.make(1)
-        try await household.settle()
-        let keyring = DigestTripKeyring(base: household.devices[0].keyring)
-        let (engine, y, z, location) = try await Self.secondInstallation(household, keyring: keyring, seed: 0x6B21)
-        let a = household.devices[0]
-        let key = RecordKey(recordID: y, kind: .item)
-        let before = try await engine.currentState()
-        await keyring.arm(y, .mergeFailed)
-
-        let report = try await engine.pull()
-        #expect(report.stoppedBy == .other && !report.locked && report.ownStashFull.isEmpty)
-        #expect(report.recordsRefused.isEmpty && report.rejected.isEmpty && report.quarantineFull == 0)
-        let state = try await engine.currentState()
-        #expect(state.ownTokens[location.index] == before.ownTokens[location.index])
-        #expect(state.stash[StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)] == nil)
-        #expect(!state.quarantine.contains { $0.record.key.recordID == y })
-        #expect(await a.store.record(key) == nil)
-
-        let healed = try await engine.sync()
-        #expect(healed.stoppedBy == nil && healed.bandsWritten.contains(location.index))
-        #expect(await a.store.record(key) != nil)
-        let band = try #require(try await household.publishedBand(of: a, index: location.index))
-        #expect(band.records.contains { $0.key == key } && band.records.contains { $0.key.recordID == z })
-    }
 }
 
 /// Review K7 of PR #25: K7-1 (a record store error of a type the engine knows, outside the port's contract, kept that
@@ -1315,12 +1300,13 @@ extension AdversarialBandSyncTests {
         }
         try await engine.sync()
         let second = await household.device(a.deviceID)
-        try await second.pull()
+        try await household.pullAsItself(second)
         let y = try await H.id(inBand: 5, of: a, using: &generator)
         let key = RecordKey(recordID: y, kind: .item)
         let slot = StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)
         try await second.save(H.login(y, title: "the second installation's"))
-        try await second.sync()
+        try await household.syncAsItself(second, of: a)
+        try await a.save(H.login(try await H.id(inBand: 5, of: a, using: &generator), title: "this installation's own"))
         await switchboard.fail([y])
         #expect(try await engine.sync().unopenedHeld.contains(key))
         let stashed = try #require(try await engine.currentState().stash[slot])
@@ -1344,7 +1330,7 @@ extension AdversarialBandSyncTests {
     }
 
     /// Review K7-3. Threat: none beyond a faulty store, as in K6-2. A publish joins its own band's copy before writing
-    /// it, into a report of its own: the second installation's two items in band 5, whose later one's digest finds the
+    /// it, into a report of its own: the second installation's two items in band 5, whose later one's opening finds the
     /// vault locked after the earlier one joined, and then the band's commit throws an error of no known type. The
     /// `StoreStop` left the join before its report was absorbed, so the publish reported the stop alone and lost the
     /// lock, against K5-2 ("`locked` is reported beside a stop and never hidden by one"): a UI that asks to unlock on
@@ -1356,20 +1342,23 @@ extension AdversarialBandSyncTests {
         try await household.settle()
         let a = household.devices[0]
         let store = TrippingRecordStore(base: a.store)
-        let keyring = DigestTripKeyring(base: a.keyring)
+        let opening = MergeSwitch(failing: [])
+        let merger = ScriptedMerger(
+            base: FakeItemMerger(keyring: a.keyring), admitting: opening, admitError: SyncKeyringError.locked,
+            merging: MergeSwitch(failing: []), mergeError: SyncKeyringError.locked)
         var generator = SeededGenerator(seed: 0x6B31)
         let engine = Self.admittingEngine(
-            of: a, household: household, switchboard: MergeSwitch(failing: []), store: store, keyring: keyring)
+            of: a, household: household, switchboard: opening, store: store, merger: merger)
         try await engine.sync()
         let second = await household.device(a.deviceID)
-        try await second.pull()
+        try await household.pullAsItself(second)
         let one = try await H.id(inBand: 5, of: a, using: &generator)
         let two = try await H.id(inBand: 5, of: a, using: &generator)
         try await second.save(H.login(one, title: "the second installation's first"))
         try await second.save(H.login(two, title: "the second installation's second"))
-        #expect(try await second.sync().bandsWritten.contains(5))
+        #expect(try await household.syncAsItself(second, of: a).bandsWritten.contains(5))
         try await a.save(H.login(try await H.id(inBand: 5, of: a, using: &generator), title: "this installation's"))
-        await keyring.arm(one.precedes(two) ? two : one, .lock)
+        await opening.fail([one.precedes(two) ? two : one])
         await store.armCommits(UnknownStoreFailure())
         let objects = await household.base.allObjects
         let location = BandLocation(vaultID: H.vault, device: a.deviceID, index: 5)

@@ -9,6 +9,7 @@ sync WatchwordSyncTests.LongRunningItemMergeExhaustiveTests Item merge, every sm
 sync WatchwordSyncTests.LongRunningLateWriteSimulationTests Late writes held aside, under random histories
 sync WatchwordSyncTests.LongRunningSyncSimulationTests Multi-device sync simulation
 sync WatchwordSyncTests.LongRunningBandSyncSimulationTests Band sync delivery model
+sync WatchwordSyncTests.LongRunningBandDeliveryModelTests Band delivery, every small history
 sync WatchwordSyncTests.LongRunningBandSizeTests Band size measurement
 rest WatchwordKitTests.LongRunningVaultSimulationTests Multi-device vault simulation
 rest WatchwordSharingTests.LongRunningMembershipForkTests Membership ledger: convergence over random forked histories

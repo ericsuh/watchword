@@ -10,7 +10,7 @@ import WatchwordTestSupport
 /// Where PR #24's round 12 meets PR #25's stop and lock reporting (the merge of round 12; docs/02-architecture.md
 /// §7.11, "Where a lock is met, and which answers stop"). Review finding R12-1 keeps an own band's version this device
 /// has not opened in the stash under this device, unmarked, and writes the band without it; review finding R12-3
-/// classified an error the keyring's port does not name where the band digest is asked, as a thrown
+/// classified an error the keyring's port does not name, then met where a record was placed, as a thrown
 /// `BandSyncError.keyringFailure`, a case PR #25 removed: such an error is a stop, reported (`stoppedBy == .other`) at
 /// the catch that meets it, and a lock is reported wherever it is met (review K5-2). R12-1 adds keyring calls the
 /// engine never made for such a version (its placement at every write, to hold it out, and at the pull where it opens),
@@ -19,8 +19,9 @@ import WatchwordTestSupport
 struct BandUnopenedStopTests {
     typealias H = BandHousehold
 
-    /// This device (`a`) holds Y, which a second installation of it wrote into its band 5, and Z, its own edit there,
-    /// not yet published; `stop` decides what Y's `admit` answers.
+    /// This device (`a`) lacks Y, which is in its own band 5, and holds Z, its edit there, not yet published; `stop`
+    /// decides what Y's `admit` answers. It stands as where `a` wrote Y and its rows were put back since (A8,
+    /// `wroteItself`): a second installation writes it here, and `a`'s state then names the band as its own.
     struct Fixture {
         let household: H
         let a: BandTestClient
@@ -32,7 +33,7 @@ struct BandUnopenedStopTests {
 
         var slotOfY: StashKey { StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID) }
 
-        /// An engine over `a`'s stores, as a relaunch makes one: no band digest cached.
+        /// An engine over `a`'s stores, as a relaunch makes one.
         func engine(
             keyring: any BandKeyring, configure: (inout BandSyncConfiguration) -> Void = { _ in }
         ) -> BandSyncEngine {
@@ -57,10 +58,10 @@ struct BandUnopenedStopTests {
         var generator = SeededGenerator(seed: seed)
         try await a.sync()
         let second = await household.device(a.deviceID)
-        try await second.pull()
+        try await household.pullAsItself(second)
         let y = try await H.id(inBand: 5, of: a, using: &generator)
         try await second.save(H.login(y, title: "the second installation's"))
-        #expect(try await second.sync().bandsWritten.contains(5))
+        #expect(try await household.syncAsItself(second, of: a).bandsWritten.contains(5))
         let z = try await H.id(inBand: 5, of: a, using: &generator)
         try await a.save(H.login(z, title: "this installation's"))
         return Fixture(
@@ -79,67 +80,6 @@ struct BandUnopenedStopTests {
         #expect(slot.records.count == 1 && slot.opened.isEmpty)
         #expect(!(try await f.band()).records.contains { $0.key.recordID == f.y })
         return f
-    }
-
-    /// M8-R1 and M8-R4: the write's placement of a stashed unopened version (`handOn`, through `keyed`). The threat is
-    /// a phase 2 keyring failing outside its port's contract (a Keychain read, a store's error passed on) when asked
-    /// for the band of a version this device keeps unopened, which it asks at every write to hold the version out.
-    /// Merged as text, round 12's `band(of:)` made that a thrown `keyringFailure` out of `sync()`, after the pull was
-    /// saved, at every sync while the keyring fails; the engine's rule makes it the keyring's stop: reported, nothing
-    /// written, nothing reserved or lost, and the version still kept, unmarked.
-    @Test("an unknown keyring error placing a stashed unopened version at the write is a reported stop")
-    func stopPlacingAStashedUnopenedVersionAtTheWrite() async throws {
-        var f = try await Self.stashedUnopened(seed: 0x8C01)
-        let keyring = DigestTripKeyring(base: f.a.keyring)
-        await keyring.arm(f.y, .unclassified)
-        let relaunched = f.engine(keyring: keyring)
-        let later = try await H.id(inBand: 5, of: f.a, using: &f.generator)
-        try await f.a.save(H.login(later, title: "later"))
-        let objects = await f.household.base.allObjects
-
-        let stopped = try await relaunched.sync()
-        #expect(stopped.stoppedBy == .other && !stopped.locked)
-        #expect(stopped.bandsWritten.isEmpty)
-        #expect(await f.household.base.allObjects == objects)
-        let slot = try #require(try await f.a.state().stash[f.slotOfY])
-        #expect(slot.records.count == 1 && slot.opened.isEmpty)
-
-        let again = try await relaunched.sync()
-        #expect(again.stoppedBy == nil && again.bandsWritten.contains(5))
-        #expect(again.unopenedHeld == [RecordKey(recordID: f.y, kind: .item)])
-        let band = try await f.band()
-        #expect(band.records.contains { $0.key.recordID == later } && band.records.contains { $0.key.recordID == f.z })
-        #expect(!band.records.contains { $0.key.recordID == f.y })
-    }
-
-    /// M8-R4: the stash join's placement of a stashed version that opens now (review finding R11-1's dirty-on-open,
-    /// reached by R12-1's own entries). The threat is the same keyring failure, met as the version opens after a
-    /// relaunch. Merged as text it was thrown out of the pull; here it ends the pull with a report and nothing of the
-    /// stash join committed: the version stays unmarked and its band is not marked, so the next pull opens and places
-    /// it again, and the band is written holding it.
-    @Test("an unknown keyring error placing a stashed version as it opens ends the pull, reported, nothing marked")
-    func stopPlacingAStashedVersionThatOpened() async throws {
-        let f = try await Self.stashedUnopened(seed: 0x8C02)
-        await f.stop.arm([], with: nil)
-        let keyring = DigestTripKeyring(base: f.a.keyring)
-        await keyring.arm(f.y, .unclassified)
-        let relaunched = f.engine(keyring: keyring)
-        let dirty = try await f.a.state().dirtyBands
-
-        let pulled = try await relaunched.pull()
-        #expect(pulled.stoppedBy == .other && pulled.applied == 0)
-        let state = try await f.a.state()
-        let slot = try #require(state.stash[f.slotOfY])
-        #expect(slot.records.count == 1 && slot.opened.isEmpty)
-        #expect(state.dirtyBands == dirty)
-        #expect(await f.a.store.record(RecordKey(recordID: f.y, kind: .item)) == nil)
-
-        let again = try await relaunched.sync()
-        #expect(again.stoppedBy == nil && again.bandsWritten.contains(5))
-        #expect(try await f.a.item(f.y).title == "the second installation's")
-        let band = try await f.band()
-        #expect(band.records.contains { $0.key.recordID == f.y } && band.records.contains { $0.key.recordID == f.z })
-        #expect(try await f.a.state().stash[f.slotOfY] == nil)
     }
 
     /// M8-R3, path 8: a lock at the write that leaves the version out. The threat is the vault locking as the band
@@ -230,7 +170,7 @@ struct BandUnopenedStopTests {
 
         await reader.stop.arm([], with: nil)
         let again = try await reader.engine.sync()
-        #expect(!again.locked && again.bandsWritten.contains(index))
+        #expect(!again.locked && again.bandsSettled.contains(index))
         let stash = try await reader.engine.currentState().stash
         for id in [planted.beyond, planted.other] {
             let kept = try #require(
@@ -276,12 +216,12 @@ struct BandUnopenedShareStopTests {
         var generator = SeededGenerator(seed: seed)
         try await a.sync()
         let second = await household.device(a.deviceID)
-        try await second.pull()
+        try await household.pullAsItself(second)
         let y = try await H.id(inBand: 5, of: a, using: &generator)
         let w = try await H.id(inBand: 5, of: a, using: &generator)
         try await second.save(H.login(y, title: "the second installation's Y"))
         try await second.save(H.login(w, title: "the second installation's W"))
-        #expect(try await second.sync().bandsWritten.contains(5))
+        #expect(try await household.syncAsItself(second, of: a).bandsWritten.contains(5))
         let z = try await H.id(inBand: 5, of: a, using: &generator)
         try await a.save(H.login(z, title: "this installation's"))
         let location = BandLocation(vaultID: H.vault, device: a.deviceID, index: 5)
@@ -382,7 +322,7 @@ struct BandUnopenedShareStopTests {
 
         await reader.stop.arm([], with: nil)
         let lifted = try await reader.engine.sync()
-        #expect(!lifted.locked && lifted.bandsWritten.contains(index) && lifted.ownStashFull.isEmpty)
+        #expect(!lifted.locked && lifted.bandsSettled.contains(index) && lifted.ownStashFull.isEmpty)
         let kept = try await reader.engine.currentState().stash
         for id in [planted.beyond, planted.other] {
             let slot = try #require(
@@ -416,7 +356,7 @@ struct BandUnopenedShareStopTests {
 
         await reader.stop.arm([], with: nil)
         let lifted = try await reader.engine.sync()
-        #expect(lifted.stoppedBy == nil && lifted.bandsWritten.contains(index))
+        #expect(lifted.stoppedBy == nil && lifted.bandsSettled.contains(index))
         let stashed = Set(try await reader.engine.currentState().stash.keys.map(\.recordID))
         #expect(stashed.isSuperset(of: [planted.beyond, planted.other]))
     }
@@ -441,7 +381,7 @@ struct BandUnopenedShareStopTests {
         try await a.sync()
         let second = await household.device(a.deviceID)
         await second.upgrade()
-        try await second.pull()
+        try await household.pullAsItself(second)
         let y = try await H.id(inBand: 5, of: a, using: &generator)
         let k = try await H.id(inBand: 5, of: a, using: &generator)
         let q = try await H.id(inBand: 6, of: a, using: &generator)
@@ -455,14 +395,14 @@ struct BandUnopenedShareStopTests {
 
         try await second.save(H.login(y, title: "the second installation's Y"))
         try await second.observe(1, of: k)
-        try await second.sync()
+        try await household.syncAsItself(second, of: a)
         let first = try await engine.sync()
         #expect(first.ownStashFull == [keyOfY] && !first.bandsWritten.contains(5))
         #expect(try await a.state().stash[slotOfK]?.records.count == 1)
 
         try await second.observe(2, of: k)
         try await second.save(H.login(q, title: "the second installation's Q"))
-        #expect(Set(try await second.sync().bandsWritten).isSuperset(of: [5, 6]))
+        #expect(Set(try await household.syncAsItself(second, of: a).bandsWritten).isSuperset(of: [5, 6]))
         let copy = await household.base.allObjects[location.name]
         let failure: any Error = locking ? SyncKeyringError.locked : SyncKeyringError.notPermitted(H.vault)
         await f.stop.arm(each: [y: ForeignKeyringFailure(), q: failure])
@@ -492,7 +432,10 @@ struct BandUnopenedShareStopTests {
 
         await f.stop.arm([], with: nil)
         let healed = try await engine.sync()
-        #expect(healed.bandsWritten.contains(5) && healed.ownStashFull.isEmpty)
+        // The band is no longer held, and as it is on the store it holds everything: there is nothing to write.
+        #expect(healed.ownStashFull.isEmpty && !healed.deferred.contains(location.name))
+        #expect(try await a.items()[y] != nil)
+        #expect(try await a.state().dirtyBands.isEmpty)
         let band = try #require(try await household.publishedBand(of: a, index: 5, kinds: [.item]))
         #expect(band.records.contains { $0.key.recordID == y })
     }

@@ -55,4 +55,33 @@ public struct Envelope: Sendable, Hashable {
         guard header.aad == context.canonicalAAD() else { throw EnvelopeError.contextMismatch }
         return try Envelope(header: header, ciphertext: Array(bytes[payloadOffset...]))
     }
+
+    /// `parse(_:expecting:maximumLength:)` for a record that may have been written at any of the schema versions
+    /// `schemas`: `context` in everything but its schema version, which is read from the envelope and held to the
+    /// range. The same checks in the same order; the context returned is the one the envelope was compared with.
+    ///
+    /// A record that matches in everything else and names a version above the range is `laterSchemaVersion`, which a
+    /// caller tells the person apart from damage ("update the app"). One below the range, or different anywhere else
+    /// too, is `contextMismatch`. The version is the writer's claim until the envelope is opened, or until what
+    /// carried it (a signed segment) has been verified.
+    public static func parse(
+        _ bytes: [UInt8],
+        expecting context: EnvelopeContext,
+        schemas: ClosedRange<UInt64>,
+        maximumLength: Int = Envelope.maximumLength
+    ) throws -> (envelope: Envelope, context: EnvelopeContext) {
+        guard bytes.count <= min(maximumLength, Envelope.maximumLength) else {
+            throw EnvelopeError.tooLarge(bytes.count)
+        }
+        let (header, _) = try EnvelopeHeader.parse(bytes, expecting: context.kind)
+        // Bytes that are no context's encoding at any version keep the caller's, and fail the comparison below.
+        var context = context
+        if let claimed = context.schemaVersion(claimedBy: header.aad) { context.schemaVersion = claimed }
+        let envelope = try parse(bytes, expecting: context, maximumLength: maximumLength)
+        guard context.schemaVersion >= schemas.lowerBound else { throw EnvelopeError.contextMismatch }
+        guard context.schemaVersion <= schemas.upperBound else {
+            throw EnvelopeError.laterSchemaVersion(context.schemaVersion)
+        }
+        return (envelope, context)
+    }
 }

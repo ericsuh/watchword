@@ -206,6 +206,7 @@ struct AdversarialBandSyncTests {
             location.name,
             contents: try await a.signedBand(
                 index: index, counter: 500, records: [BandRecord(key: row.key, row: row, erasure: nil)]))
+        await household.wroteItself(a.deviceID, in: a.stateStore)
         try await a.save(H.login(z, title: "A's edit"))
         let report = try await a.sync()
         #expect(Set(report.ownCopiesOversized) == [location])
@@ -244,7 +245,7 @@ struct AdversarialBandSyncTests {
         }
         #expect(try await writer.sync().bandsWritten.contains(7))
         let name = BandLocation(vaultID: H.vault, device: b.deviceID, index: 7).name
-        let reader = engine(a, 16 << 10)
+        let reader = engine(a, H.oneStepLimit)
         let first = try await reader.pull()
         #expect(first.fetched == 1)
         #expect(first.rejected.map(\.reason) == [.overLengthLimit] && first.rejected.map(\.name) == [name])
@@ -379,10 +380,11 @@ extension AdversarialBandSyncTests {
     }
 
     /// A1, which can write any file and holds no key, presents a genuine band where it is not (another index, another
-    /// device), relabels its container's counter, flips a byte of it, or relabels its format. Each fails a check of
-    /// the band itself before anything is joined (the context before decryption, then the signature over the name), so
-    /// the copy is ignored whole: it removes nothing and adds nothing (P6). Refused for its bytes, it is fetched again
-    /// only when its token moves, and the genuine band is joined as ever.
+    /// device), relabels its container's counter, flips a byte of it, or relabels its format. Each fails a check of the
+    /// band itself before anything is joined (the context before decryption, then the signature over the name), so the
+    /// copy is ignored whole: it removes nothing and adds nothing (P6). The format is no exception (§7.11, rule 6):
+    /// nobody signed the relabelled one, so it is damage and asks for no update. Refused for its bytes, it is fetched
+    /// again only when its token moves, and the genuine band is joined as ever.
     @Test(
         "a tampered or malformed band is ignored whole and leaves the join exactly as it was",
         arguments: Tamper.allCases)
@@ -420,7 +422,7 @@ extension AdversarialBandSyncTests {
             var bytes = genuine
             bytes[4] = 2
             bad = bytes
-            expected = .format(.laterFormat(2))
+            expected = .envelope(.contextMismatch)
         case .counterDisagrees:
             var object = try BandObject.parse(genuine)
             object.counter += 1
@@ -433,7 +435,7 @@ extension AdversarialBandSyncTests {
         #expect(report.joined == 0 && report.applied == 0, "\(tamper): \(report.joined) joined")
         #expect(try await H.current(b) == reference, "\(tamper) changed the join")
         #expect(try await b.state().erasures == erasuresBefore)
-        #expect(report.requiresNewerVersion == (tamper == .laterFormat))
+        #expect(!report.requiresNewerVersion)
         // Ignored for its bytes, it is looked at again only when its token moves (review finding 2).
         #expect(try await b.pull().fetched == 0)
         // The genuine band, written again by its author, is joined as ever.
@@ -493,7 +495,8 @@ extension AdversarialBandSyncTests {
             var broken = existing
             broken.version = existing.version + 10
             broken.envelope = try await a.keyring.sealRecord(
-                [1, 2, 3], recordID: target, kind: .item, schemaVersion: BandTestClient.schemaVersions[.item]!,
+                [1, 2, 3], recordID: target, kind: .item,
+                schemaVersion: BandTestClient.schemaVersions[.item]!.upperBound,
                 vaultID: H.vault, version: broken.version
             ).envelope
             bad = broken
@@ -623,12 +626,13 @@ extension AdversarialBandSyncTests {
         let index = try await a.band(of: x)
         let w = try await H.id(inBand: index, of: a, using: &generator)
         let junk = try await a.keyring.sealRecord(
-            [1, 2, 3], recordID: x, kind: .item, schemaVersion: BandTestClient.schemaVersions[.item]!,
+            [1, 2, 3], recordID: x, kind: .item, schemaVersion: BandTestClient.schemaVersions[.item]!.upperBound,
             vaultID: H.vault, version: version)
         let band = try await a.signedBand(
             index: index, counter: 900, records: [BandRecord(key: junk.key, row: junk, erasure: nil)])
         await household.base.tamper(
             BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name, contents: band)
+        await household.wroteItself(a.deviceID, in: a.stateStore)
         let first = try await c.pull()
         #expect(
             first.recordsRefused.map(\.reason) == [version == .max ? .versionAboveCeiling(x) : .recordDoesNotOpen(x)])
@@ -711,6 +715,120 @@ extension AdversarialBandSyncTests {
     }
 }
 
+/// Bands that others rely on, taken away (docs/02-architecture.md §7.11, rule 3).
+extension AdversarialBandSyncTests {
+    private static let oversizedJunk = [UInt8](repeating: 0x57, count: BandFormat.maximumBandLength + 1)
+
+    /// A1 takes away the bands of a phone that was lost and never revoked: it deletes some and writes junk over the
+    /// others, for some of them more than any reader takes. Nobody will write them again but the devices that had read
+    /// them, and a device that enrols later must not find an emptier vault with only a report to say so. New junk at
+    /// every sync costs no further upload.
+    @Test("a lost device's bands, deleted or overwritten, are made good by whoever had read them")
+    func lostDevicesBandsTakenAway() async throws {
+        let household = await H.make(2)
+        let (lost, device) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        let ids = try await H.idsInDistinctBands(6, of: lost, seed: 0xA1_60)
+        for id in ids { try await lost.save(H.login(id)) }
+        try await lost.sync()
+        #expect(try await device.sync().bandsWritten.isEmpty)
+        for index in 0..<32 {
+            let name = BandLocation(vaultID: H.vault, device: lost.deviceID, index: index).name
+            switch index % 4 {
+            case 1: await household.base.tamper(name, contents: [0x57, 0x57, UInt8(index)])
+            case 3: await household.base.tamper(name, contents: Self.oversizedJunk)
+            default: await household.base.delete(name)
+            }
+        }
+        let report = try await device.sync()
+        var expected: Set<Int> = []
+        for id in ids { expected.insert(try await device.band(of: id)) }
+        #expect(Set(report.bandsWritten) == expected && report.missing.count == 16)
+        #expect(try await Set(household.newcomer().items.keys) == Set(ids))
+        for round in 0..<3 {
+            let name = BandLocation(vaultID: H.vault, device: lost.deviceID, index: 1).name
+            await household.base.tamper(name, contents: round == 1 ? Self.oversizedJunk : [0x57, UInt8(round)])
+            #expect(try await device.sync().bandsSettled.isEmpty)
+        }
+    }
+
+    /// A1 puts an older band of a phone that was lost back in its place, under as many junk copies as a reader takes.
+    /// The older one is genuine, so the band is there, and only what it lacks shows that it went back. Other junk at
+    /// every sync has it read again, and costs no further upload.
+    @Test("an older band put back under more junk than is read does not hide what its author wrote since")
+    func olderBandBuriedInJunk() async throws {
+        let household = await H.make(2)
+        let (lost, device) = (household.devices[0], household.devices[1])
+        var generator = SeededGenerator(seed: 0xA1_63)
+        let id = H.randomID(using: &generator)
+        try await lost.save(H.login(id, title: "first"))
+        try await household.settle()
+        try await lost.edit(id) { $0.title = "second" }
+        try await lost.sync()
+        try await device.sync()
+        let band = try await device.band(of: id)
+        let location = BandLocation(vaultID: H.vault, device: lost.deviceID, index: band)
+        await household.base.rollBack(location.name)
+        for n in 0..<BandSyncConfiguration(schemaVersions: [:]).maximumCopiesPerBand {
+            await household.base.plantCopy(location.name, contents: [0x57, UInt8(n)])
+        }
+        let report = try await device.sync()
+        #expect(report.bandsWritten == [band])
+        #expect(report.rejected.contains(BandRejection(name: location.name, reason: .copiesLeftUnread)))
+        #expect(try await device.sync().bandsSettled.isEmpty)
+        #expect(try await household.newcomer().items[id]?.title == "second")
+        for round in 0..<3 {
+            await household.base.plantCopy(location.name, contents: [0x58, UInt8(round)])
+            #expect(try await device.sync().bandsWritten.isEmpty)
+        }
+    }
+
+    /// A1 refuses one band of a new device from its first upload on, so that the device never counts as enrolled, and
+    /// then deletes the others. Expected only of an enrolled device, they went unnoticed: nothing was written again,
+    /// reported or asked, and a device that enrolled later found no item. One deleted is written again, and all of them
+    /// deleted is a reset, which A1 must not be able to turn into a whole vault uploaded unasked (§7.10).
+    @Test("a store that keeps a device from enrolling cannot take its bands away unnoticed")
+    func bandsTakenFromADeviceNeverEnrolled() async throws {
+        let household = await H.make(1)
+        let hostile = HostileBandTransport(base: household.base)
+        let device = await household.device(household.devices[0].deviceID, transport: hostile)
+        let ids = try await H.idsInDistinctBands(4, of: device, seed: 0xA1_62)
+        for id in ids { try await device.save(H.login(id)) }
+        let index = try await device.band(of: ids[0])
+        let refused = BandLocation(vaultID: H.vault, device: device.deviceID, index: (index + 1) % 32)
+        await hostile.refusePuts(of: [refused.name])
+        try await device.sync()
+        let taken = BandLocation(vaultID: H.vault, device: device.deviceID, index: index)
+        await household.base.delete(taken.name)
+        let report = try await device.sync()
+        #expect(report.missing == [taken] && report.bandsWritten == [index])
+        #expect(try await household.newcomer().items[ids[0]] != nil)
+        for name in await household.base.allObjects.keys { await household.base.delete(name) }
+        for _ in 0..<2 { await #expect(throws: BandSyncError.resetSuspected) { try await device.sync() } }
+        #expect(await household.base.allObjects.isEmpty)
+    }
+
+    /// A1 writes junk over every band of a device that goes on syncing. It reads nothing of its own there, and must not
+    /// take that for nothing to do: it writes them all again, as it does deleted ones. Junk one byte over the limit is
+    /// not even read, which must not pass for a band found whole.
+    @Test("a device whose own bands are all overwritten with junk writes them again", arguments: [false, true])
+    func ownBandsOverwritten(_ oversized: Bool) async throws {
+        let household = await H.make(2)
+        let device = household.devices[0]
+        var generator = SeededGenerator(seed: 0xA1_61)
+        let id = H.randomID(using: &generator)
+        try await device.save(H.login(id))
+        try await household.settle()
+        for index in 0..<32 {
+            let name = BandLocation(vaultID: H.vault, device: device.deviceID, index: index).name
+            await household.base.tamper(name, contents: oversized ? Self.oversizedJunk : [0x57, 0x57, UInt8(index)])
+        }
+        #expect(try await device.sync().bandsWritten == Array(0..<32))
+        #expect(try await household.devices[1].sync().rejected.isEmpty)
+        #expect(try await household.newcomer().items[id] != nil)
+    }
+}
+
 /// A revoked device's bands after the revocation (ADR 0011, decision 3; third review of phase 1, finding NEW-4, which
 /// clean-up's deferral leaves as a test that nothing is fetched and nothing is lost).
 extension AdversarialBandSyncTests {
@@ -751,7 +869,7 @@ extension AdversarialBandSyncTests {
         let beside = try await H.id(inBand: try await a.band(of: x), of: a, using: &generator)
         try await a.save(H.login(beside, title: "beside X"))
         let written = try await engine.sync()
-        #expect(written.bandsWritten == [try await a.band(of: x)])
+        #expect(written.bandsWritten.contains(try await a.band(of: x)))
         #expect(
             await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == r.deviceID }.count == 32)
         let early = await household.device(H.randomID(using: &generator))

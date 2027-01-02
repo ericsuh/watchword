@@ -7,75 +7,249 @@ import WatchwordTestSupport
 
 @testable import WatchwordSync
 
-/// `FakeSyncKeyring` that locks itself the moment the engine asks for the band of `trigger`: a vault that locks at one
-/// chosen step of a sync. Placing a record in its band is the keyring call every step of a publish makes first, and an
-/// engine made for the test has cached no band, so the step that asks for `trigger` is the one that meets the lock.
+/// The keyring call of a publish that a lock lands in (review findings R9-2, K4-6).
+enum PublishLockStep: String, CaseIterable, Sendable {
+    /// The own band in the store is checked before it is written over.
+    case verify
+    /// It is opened.
+    case open
+    /// The new band is sealed.
+    case seal
+    /// The new band is signed.
+    case sign
+}
+
+/// `FakeSyncKeyring` that locks itself the moment the engine makes the call armed: a vault that locks at one chosen
+/// step of a publish.
 private actor TriggerLockKeyring: BandKeyring {
     let base: FakeSyncKeyring
-    var trigger: UUID?
+    private var pass: any BandKeyring
+    private var trigger: PublishLockStep?
 
-    init(base: FakeSyncKeyring) { self.base = base }
-
-    func arm(_ id: UUID?) { trigger = id }
-
-    func currentKeyID(vaultID: UUID) async throws -> UUID { try await base.currentKeyID(vaultID: vaultID) }
-
-    func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
-        if recordID == trigger { await base.lock() }
-        return try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+    init(base: FakeSyncKeyring) {
+        self.base = base
+        pass = base
     }
 
+    func arm(_ step: PublishLockStep?) { trigger = step }
+
+    private func reached(_ step: PublishLockStep) async {
+        if step == trigger { await base.lock() }
+    }
+
+    /// One engine, and so one pass, at a time.
+    func bound() async -> any BandKeyring {
+        pass = await base.bound()
+        return self
+    }
+
+    func currentKeyID(vaultID: UUID) async throws -> UUID { try await pass.currentKeyID(vaultID: vaultID) }
+
     func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
-        try await base.sealBand(payload, context: context)
+        await reached(.seal)
+        return try await pass.sealBand(payload, context: context)
     }
 
     func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
-        try await base.openBand(envelope, context: context)
+        await reached(.open)
+        return try await pass.openBand(envelope, context: context)
     }
 
     func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
-        try await base.signBand(message, author: author)
+        await reached(.sign)
+        return try await pass.signBand(message, author: author)
     }
 
     func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
+        await reached(.verify)
         try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
     }
 
-    func retiredAuthors(vaultID: UUID) async -> Set<UUID> { await base.retiredAuthors(vaultID: vaultID) }
-    func trustedAuthors(vaultID: UUID) async -> Set<UUID> { await base.trustedAuthors(vaultID: vaultID) }
+    func trustedAuthors(vaultID: UUID) async -> BandTrust { await base.trustedAuthors(vaultID: vaultID) }
     func verificationEpoch(vaultID: UUID) async -> [UInt8] { await base.verificationEpoch(vaultID: vaultID) }
 }
 
-/// The step of a publish that a lock lands in (review findings R9-2, K4-6).
-enum PublishLockStep: String, CaseIterable, Sendable {
-    /// A band waiting to be written again is measured (`handOnWaiting`).
-    case waitingBand
-    /// A band decided too large from the store alone is reported with what it keeps (`JoinedOwnCopy`).
-    case tooLargeFromTheStore
-    /// A dirty band that fits is assembled after its own copy was joined.
-    case bandBeingWritten
+/// The vault locks and is unlocked again before one chosen call that a pass waits for, whichever port it is of, and
+/// what the pass seals, signs and uploads is counted from there.
+private actor LockAndUnlock {
+    let keys: FakeSyncKeyring
+    private let chosen: Int
+    private var calls = 0
+    private(set) var happened = false
+    private(set) var keyedAfter = 0
+    private(set) var putsAfter = 0
+
+    init(_ keys: FakeSyncKeyring, before chosen: Int) {
+        self.keys = keys
+        self.chosen = chosen
+    }
+
+    func call() async {
+        calls += 1
+        guard calls == chosen else { return }
+        await keys.lock()
+        await keys.unlock()
+        happened = true
+    }
+
+    func keyed() { if happened { keyedAfter += 1 } }
+    func put() { if happened { putsAfter += 1 } }
+}
+
+private struct WatchedKeyring: BandKeyring {
+    let base: any BandKeyring
+    let watch: LockAndUnlock
+
+    func bound() async -> any BandKeyring { WatchedKeyring(base: await base.bound(), watch: watch) }
+
+    func currentKeyID(vaultID: UUID) async throws -> UUID {
+        await watch.call()
+        return try await base.currentKeyID(vaultID: vaultID)
+    }
+
+    func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        await watch.call()
+        let sealed = try await base.sealBand(payload, context: context)
+        await watch.keyed()
+        return sealed
+    }
+
+    func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        await watch.call()
+        return try await base.openBand(envelope, context: context)
+    }
+
+    func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
+        await watch.call()
+        let signature = try await base.signBand(message, author: author)
+        await watch.keyed()
+        return signature
+    }
+
+    func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
+        await watch.call()
+        try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
+    }
+
+    func trustedAuthors(vaultID: UUID) async throws -> BandTrust {
+        await watch.call()
+        return try await base.trustedAuthors(vaultID: vaultID)
+    }
+
+    func verificationEpoch(vaultID: UUID) async throws -> [UInt8] {
+        await watch.call()
+        return try await base.verificationEpoch(vaultID: vaultID)
+    }
+}
+
+private struct WatchedStore: RecordStore {
+    let base: InMemoryRecordStore
+    let watch: LockAndUnlock
+
+    func loadAccount() async throws -> AccountRecord? { await base.loadAccount() }
+
+    func record(_ key: RecordKey) async throws -> StoredRecord? {
+        await watch.call()
+        return await base.record(key)
+    }
+
+    func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord] {
+        await watch.call()
+        return await base.records(in: vaultID, kind: kind)
+    }
+
+    func commit(_ change: StoreChange) async throws {
+        await watch.call()
+        try await base.commit(change)
+    }
+
+    func eraseAll() async throws { await base.eraseAll() }
+}
+
+private struct WatchedStateStore: BandStateStore {
+    let base: InMemoryBandStateStore
+    let watch: LockAndUnlock
+
+    func loadBandState(vaultID: UUID, set: BandSet) async throws -> BandSyncState? {
+        await watch.call()
+        return await base.loadBandState(vaultID: vaultID, set: set)
+    }
+
+    func saveBandState(_ state: BandSyncState) async throws {
+        await watch.call()
+        await base.saveBandState(state)
+    }
+}
+
+private struct WatchedTransport: BandTransport {
+    let base: InMemoryBandTransport
+    let watch: LockAndUnlock
+
+    func list(prefix: String) async throws -> [BandListingEntry] {
+        await watch.call()
+        return await base.list(prefix: prefix)
+    }
+
+    func fetch(_ name: String, maximumLength: Int, maximumCopies: Int) async throws -> BandFetch? {
+        await watch.call()
+        return await base.fetch(name, maximumLength: maximumLength, maximumCopies: maximumCopies)
+    }
+
+    func put(_ name: String, contents: [UInt8], expecting: BandChangeToken?) async throws -> BandWrite {
+        await watch.call()
+        await watch.put()
+        return try await base.put(name, contents: contents, expecting: expecting)
+    }
 }
 
 extension BandSyncEngineTests {
-    static let lockLimit = 64 << 10
+    /// Rule 7 (docs/02-architecture.md §7.11): a pass signs only under the unlock it began with. A lock that is over
+    /// before the pass asks for a key again leaves the vault with keys, so nothing but the unlock itself tells them
+    /// apart. Here one sync takes in a band and writes two of its own, and the lock falls before each call in turn.
+    @Test("a vault locked and unlocked while a sync waits, at any call: nothing more is sealed or signed in it")
+    func lockAndUnlockAtEveryCall() async throws {
+        var reported = 0
+        for chosen in 1...400 {
+            let household = await H.make(2)
+            let (a, b) = (household.devices[0], household.devices[1])
+            var generator = SeededGenerator(seed: 0x9E07)
+            var ids: [UUID] = []
+            for band in [5, 9, 12] { ids.append(try await H.id(inBand: band, of: a, using: &generator)) }
+            try await household.settle()
+            try await b.save(H.login(ids[0], title: "theirs"))
+            try await b.sync()
+            for id in ids[1...] { try await a.save(H.login(id, title: "mine")) }
 
-    private static func lockingEngine(
-        of client: BandTestClient, household: BandHousehold, limit: Int? = nil
-    ) -> (BandSyncEngine, TriggerLockKeyring) {
-        let keyring = TriggerLockKeyring(base: client.keyring)
-        var configuration = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions)
-        if let limit { configuration.maximumBandLength = limit }
-        let engine = BandSyncEngine(
-            vaultID: H.vault, deviceID: client.deviceID, store: client.store, stateStore: client.stateStore,
-            transport: household.base, keyring: keyring, merger: FakeItemMerger(keyring: client.keyring),
-            configuration: configuration)
-        return (engine, keyring)
+            let watch = LockAndUnlock(a.keyring, before: chosen)
+            let engine = BandSyncEngine(
+                vaultID: H.vault, deviceID: a.deviceID, store: WatchedStore(base: a.store, watch: watch),
+                stateStore: WatchedStateStore(base: a.stateStore, watch: watch),
+                transport: WatchedTransport(base: household.base, watch: watch),
+                keyring: WatchedKeyring(base: a.keyring, watch: watch), merger: FakeItemMerger(keyring: a.keyring),
+                configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+            let report = try await engine.sync()
+            guard await watch.happened else {
+                #expect(!report.locked && report.bandsWritten == [9, 12])
+                #expect(chosen > 30 && reported > 25, "\(chosen), \(reported)")
+                return
+            }
+            // A band signed before the lock may still go up: its bytes are what the pass was entitled to.
+            let (keyed, puts) = (await watch.keyedAfter, await watch.putsAfter)
+            #expect(keyed == 0 && puts <= 1, "before call \(chosen)")
+            #expect(report.locked || report.bandsWritten == [9, 12], "before call \(chosen)")
+            if report.locked { reported += 1 }
+            #expect(report.stoppedBy == nil)
+
+            #expect(try await !engine.sync().locked)
+            #expect(try await household.newcomer().items.count == 3, "before call \(chosen)")
+            #expect(try await a.items().count == 3)
+        }
+        Issue.record("the sync never ended without the lock")
     }
 
-    /// A lock at any step of a publish is reported, never thrown out of `sync()`, and nothing is half-saved: no band is
-    /// written, no counter reserved, and the next sync once unlocked carries on (review findings R9-2, K4-6). Each step
-    /// asks the keyring to place an entry this device keeps for its own band 5 (a kind it does not carry, so the pull
-    /// leaves it alone), and the lock lands there.
+    /// A lock at any keyring call of a publish is reported, never thrown out of `sync()`, and nothing is half-saved: no
+    /// band is written, the edit's band stays marked, and the next sync once unlocked writes it, and only it (review
+    /// findings R9-2, K4-6).
     @Test(
         "a lock at any step of a publish is reported, and nothing is written or half-saved",
         arguments: PublishLockStep.allCases)
@@ -84,114 +258,35 @@ extension BandSyncEngineTests {
         let a = household.devices[0]
         try await household.settle()
         var generator = SeededGenerator(seed: 0x9E02)
-        let limit = step == .tooLargeFromTheStore ? Self.lockLimit : nil
-        let (engine, keyring) = Self.lockingEngine(of: a, household: household, limit: limit)
-        let keyID = try await a.keyring.currentKeyID(vaultID: H.vault)
-        switch step {
-        case .waitingBand:
-            break
-        case .tooLargeFromTheStore:
-            // Band 5 too large for its store's records alone, decided once after a join, so that the next publish
-            // decides it from the store.
-            let first = try await H.id(inBand: 5, of: a, using: &generator)
-            try await a.save(H.login(first, title: "in band 5"))
-            #expect(try await engine.sync().bandsWritten == [5])
-            var rows: [StoredRecord] = []
-            for _ in 0..<5 {
-                rows.append(
-                    StoredRecord(
-                        recordID: try await H.id(inBand: 5, of: a, using: &generator), kind: .item, vaultID: H.vault,
-                        keyID: keyID, version: 1, deviceID: H.deviceIDs[1],
-                        envelope: Array(repeating: 0x5A, count: 16 << 10)))
-            }
-            try await a.store.commit(StoreChange(upserts: rows))
-            try await a.edit(first) { $0.title = "edited" }
-            let decided = try await engine.sync()
-            #expect(decided.ownBandsTooLarge.map(\.index) == [5] && decided.fetched == 1)
-        case .bandBeingWritten:
-            try await a.save(H.login(try await H.id(inBand: 5, of: a, using: &generator), title: "in band 5"))
-        }
-        // An entry kept for this device's own band 5, of a kind it does not carry.
-        let slotID = try await H.id(inBand: 5, of: a, using: &generator)
-        let status = try await H.status([1, 2], slotID, version: 1, by: a)
-        let entry = OpaqueBandRecord(BandRecord(key: status.key, row: status, erasure: nil))
-        var state = try await a.state()
-        state.stash[StashKey(recordID: slotID, rawKind: entry.rawKind, carriedBy: a.deviceID)] =
-            StashedEntries(counter: 1, records: [entry])
-        if step == .waitingBand {
-            state.handOnWaiting[5] = BandWaiting(
-                inputs: BandFitInputs(limit: 1, storeLength: 0, slots: []), handedOn: 0)
-        }
-        await a.stateStore.tamper(vaultID: H.vault, state)
+        let keyring = TriggerLockKeyring(base: a.keyring)
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: keyring, merger: FakeItemMerger(keyring: a.keyring),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        let id = try await H.id(inBand: 5, of: a, using: &generator)
+        try await a.save(H.login(id, title: "in band 5"))
         let objects = await household.base.allObjects
-        await keyring.arm(slotID)
-
-        let report = try await engine.sync()
-        #expect(report.locked)
-        #expect(report.bandsWritten.isEmpty)
-        // Only the band being written has its own copy fetched first: the lock lands at the step named.
-        #expect(report.fetched == (step == .bandBeingWritten ? 1 : 0))
-        #expect(await household.base.allObjects == objects)
-        #expect(try await a.state().counter == state.counter)
-
-        await a.keyring.unlock()
-        await keyring.arm(nil)
-        let unlocked = try await engine.sync()
-        #expect(!unlocked.locked)
-        switch step {
-        case .waitingBand, .bandBeingWritten: #expect(unlocked.bandsWritten == [5])
-        case .tooLargeFromTheStore: #expect(unlocked.ownBandsTooLarge.map(\.index) == [5])
-        }
-    }
-
-    /// A lock after a pull's join was committed, while its own writes are placed in their bands, is reported, not
-    /// thrown: the join is in the store (review finding R9-2). Only what must be written is marked (review finding
-    /// R10-3): the key whose placement deferred is kept (`unplacedOwnWrites`) and placed by the next publish's scan, so
-    /// once unlocked the next sync fetches and writes that one band, where it used to fetch and write all 32. Here the
-    /// join is of another device's version that this device keeps for it, joined into an own write not yet published.
-    @Test("a lock while a pull places a joined own write in its band is reported, and only that band is written later")
-    func lockWhilePlacingAJoinedOwnWriteIsReported() async throws {
-        let household = await H.make(2)
-        let (a, b) = (household.devices[0], household.devices[1])
-        try await household.settle()
-        var generator = SeededGenerator(seed: 0x9E03)
-        let id = UUID.random(using: &generator)
-        try await b.save(H.login(id, title: "B's"))
-        try await a.save(H.login(id, title: "A's"))
-        let bRow = try #require(try await b.store.records(in: H.vault, kind: .item).first { $0.recordID == id })
-        let aRow = try #require(try await a.store.records(in: H.vault, kind: .item).first { $0.recordID == id })
-        var state = try await a.state()
-        state.stash[StashKey(recordID: id, rawKind: EnvelopeKind.item.rawValue, carriedBy: b.deviceID)] =
-            StashedEntries(counter: 1, records: [OpaqueBandRecord(BandRecord(key: bRow.key, row: bRow, erasure: nil))])
-        await a.stateStore.tamper(vaultID: H.vault, state)
-        // The entry is where the join looks for it (an item's, not a scan status's), so the check below can fail.
-        #expect(H.stashed(id, kind: .item, from: b.deviceID, in: try await a.state()) == [bRow.version])
-        let (engine, keyring) = Self.lockingEngine(of: a, household: household)
-        await keyring.arm(id)
+        await keyring.arm(step)
 
         let report = try await engine.sync()
         #expect(report.locked && report.bandsWritten.isEmpty)
-        let saved = try await a.state()
-        #expect(saved.dirtyBands.count < saved.bandCount)
-        #expect(H.stashed(id, kind: .item, from: b.deviceID, in: saved).isEmpty)
-        let joined = try #require(try await a.store.records(in: H.vault, kind: .item).first { $0.recordID == id })
-        #expect(joined != aRow && joined != bRow)
+        #expect(await household.base.allObjects == objects)
 
         await a.keyring.unlock()
         await keyring.arm(nil)
         let unlocked = try await engine.sync()
-        let band = try await a.band(of: id)
-        #expect(!unlocked.locked && unlocked.bandsWritten == [band])
-        #expect(unlocked.fetched == 1)
+        #expect(!unlocked.locked && unlocked.bandsWritten == [5])
+        let written = try #require(try await household.publishedBand(of: a, index: 5))
+        #expect(written.records.contains { $0.key.recordID == id })
     }
 
     /// Review finding R10-3, where the scan alone would find nothing: the own write a join read was replaced by another
     /// device's later version that contains it (`adoptRemote`), so the stored row is not this device's and no scan
-    /// marks its band; but an own write read by a join has its band written whatever the merge makes of it. A lock
-    /// while placing it keeps the key, the next publish's scan places it, and exactly that band is written. Here A8 on
-    /// the band state makes A's published row read as not yet published.
-    @Test("an own write a merge replaced with another device's row while locked has its band, and only it, written")
-    func unplacedAdoptedWriteIsPlacedByTheScan() async throws {
+    /// marks its band; but an own write read by a join has its band written whatever the merge makes of it (§7.11, rule
+    /// 3). Exactly that band is written. Here A8 on the band state makes A's published row read as a merge's result not
+    /// yet published; an edit of A's own in that place is sent before anything that claims it is taken (rule 7).
+    @Test("an own write a merge replaced with another device's row has its band, and only it, written")
+    func adoptedOwnWriteIsWritten() async throws {
         let household = await H.make(2)
         let (a, b) = (household.devices[0], household.devices[1])
         try await household.settle()
@@ -199,27 +294,19 @@ extension BandSyncEngineTests {
         let id = UUID.random(using: &generator)
         try await a.save(H.login(id, title: "A's"))
         try await a.sync()
+        let aRow = try #require(await a.store.record(RecordKey(recordID: id, kind: .item)))
         try await b.sync()
         try await b.edit(id) { $0.title = "B's, over A's" }
         let bRow = try #require(await b.store.record(RecordKey(recordID: id, kind: .item)))
         var state = try await a.state()
         state.published[bRow.key] = nil
+        state.mergeWritten[bRow.key] = RecordSeal(aRow)
         state.stash[StashKey(recordID: id, rawKind: EnvelopeKind.item.rawValue, carriedBy: b.deviceID)] =
             StashedEntries(counter: 1, records: [OpaqueBandRecord(BandRecord(key: bRow.key, row: bRow, erasure: nil))])
         await a.stateStore.tamper(vaultID: H.vault, state)
-        let (engine, keyring) = Self.lockingEngine(of: a, household: household)
-        await keyring.arm(id)
 
-        let report = try await engine.sync()
-        #expect(report.locked && report.bandsWritten.isEmpty)
+        let report = try await a.sync()
         #expect(await a.store.record(bRow.key) == bRow)
-        let saved = try await a.state()
-        #expect(saved.dirtyBands.isEmpty)
-
-        await a.keyring.unlock()
-        await keyring.arm(nil)
-        let unlocked = try await engine.sync()
-        let band = try await a.band(of: id)
-        #expect(!unlocked.locked && unlocked.bandsWritten == [band])
+        #expect(report.bandsWritten == [try await a.band(of: id)])
     }
 }
