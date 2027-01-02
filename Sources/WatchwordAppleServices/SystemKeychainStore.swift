@@ -189,7 +189,8 @@
     }
 
     /// The production `BiometricGate`: reports whether biometrics (or, on the Mac, a paired Watch) can authenticate and
-    /// the opaque hash of the current enrolment. It never authenticates anything itself; the Keychain does.
+    /// the opaque hash of the current enrolment. It never authenticates anything itself; the Keychain does. What the
+    /// hashes come to, a missing one included, is `BiometricEnrolment.named(by:)`, which is tested without a device.
     public struct LocalAuthenticationGate: BiometricGate {
         public init() {}
 
@@ -197,14 +198,14 @@
             let context = LAContext()
             guard LocalAuthenticationBridge.canEvaluate(Self.policy, in: context) else { return .unavailable }
             if #available(macOS 15, iOS 18, *) {
-                var state = Data()
-                state.append(context.domainState.biometry.stateHash ?? Data())
+                let state = context.domainState
                 #if os(macOS)
-                    state.append(context.domainState.companion.stateHash ?? Data())
+                    return .named(by: [state.biometry.stateHash, state.companion.stateHash])
+                #else
+                    return .named(by: [state.biometry.stateHash])
                 #endif
-                return .enrolled(domainState: Array(state))
             }
-            return .enrolled(domainState: Array(context.evaluatedPolicyDomainState ?? Data()))
+            return .named(by: [context.evaluatedPolicyDomainState])
         }
 
         static var policy: LAPolicy {

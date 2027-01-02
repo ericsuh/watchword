@@ -26,7 +26,7 @@ public struct QuickUnlockState: Sendable, Hashable, Codable {
     public var appVersion: String
     /// `AccountRecord.credentialGeneration` at enrolment; a password or Secret Key change requires the password again.
     public var credentialGeneration: UInt64
-    /// `LAContext.evaluatedPolicyDomainState` at enrolment.
+    /// `BiometricEnrolment.name` at enrolment.
     public var biometricDomainState: Data
     /// Key ID of the Local Unlock Key.
     public var unlockKeyID: UUID
@@ -120,9 +120,10 @@ public enum UnlockPolicy {
         role: SessionRole = .app
     ) -> UnlockDecision {
         guard let state else { return .requirePassword(.notEnabled) }
-        guard case .enrolled(let domainState) = enrolment else { return .requirePassword(.biometryUnavailable) }
-        // Compared as bytes; the domain state is an opaque OS value, not a secret.
-        guard role == .autoFillExtension || Data(domainState) == state.biometricDomainState else {
+        guard let enrolled = enrolment.name else { return .requirePassword(.biometryUnavailable) }
+        // Compared as bytes; the domain state is an opaque OS value, not a secret. A recorded one that is empty
+        // equals no enrolment, since `name` is never empty.
+        guard role == .autoFillExtension || enrolled == state.biometricDomainState else {
             return .requirePassword(.enrolmentChanged)
         }
         guard state.credentialGeneration == currentCredentialGeneration else {

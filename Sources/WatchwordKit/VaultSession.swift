@@ -153,6 +153,10 @@ public actor VaultSession: SharesExecutor {
     var account: AccountRecord?
     /// How often this session has written the account row, counted as each commit comes back (`remember`).
     var accountWrites: UInt64 = 0
+    /// How often this session has erased an account (`deleteAccount`). What was asked for an account before says so by
+    /// this alone: `account` names the same one where it was enrolled again since, and is `nil` also while it is read
+    /// again.
+    private var accountErasures: UInt64 = 0
     var lockEpoch: UInt64 = 0
     /// The lock epoch in which the installed keys were opened with the account password (creation, enrolment, a
     /// password unlock); `nil` after a quick unlock. Only `unconfirmedEmergencyKit` reads it (Z86).
@@ -1351,9 +1355,13 @@ public actor VaultSession: SharesExecutor {
     /// The password is required, and re-verified against the stored header: enrolment starts the F5.4 password
     /// interval, so a session opened by quick unlock must not be able to restart it, or someone who can present the
     /// enrolled biometric but does not know the password could keep quick unlock alive forever.
+    ///
+    /// It is for the account as it is here now. If that is erased meanwhile, nothing of quick unlock is left and this
+    /// throws `noAccount`, also where the same account was enrolled here again since.
     public func enableQuickUnlock(password: String) async throws {
         try requireAppRole()
         let epoch = lockEpoch
+        let erasures = accountErasures
         _ = try requireKeys()
         guard let record = try await loadAccount() else { throw VaultError.noAccount }
         let secretKey = try await storedSecretKey(accountID: record.accountID)
@@ -1362,7 +1370,18 @@ public actor VaultSession: SharesExecutor {
         defer { verified.zeroise() }
         try unwrapKeyset(unlockKey: verified, account: record).zeroise()
         _ = try requireKeys(since: epoch)
-        try await enrolQuickUnlock(account: record, now: await clock.now(), carrying: nil)
+        let now = await clock.now()
+        guard let enrolled = await biometrics.enrolment().name else {
+            throw VaultError.quickUnlockRefused(.biometryUnavailable)
+        }
+        _ = try requireKeys(since: epoch)
+        try await enrolQuickUnlock(account: record, now: now, under: enrolled, carrying: nil)
+        // An erasure is counted before it deletes its first Keychain item: with none counted by now, every delete of a
+        // later one comes after what was stored here.
+        guard accountErasures == erasures else {
+            try await suspendQuickUnlock(accountID: record.accountID, forget: true)
+            throw VaultError.noAccount
+        }
     }
 
     public func disableQuickUnlock() async throws {
@@ -1371,14 +1390,19 @@ public actor VaultSession: SharesExecutor {
         try await suspendQuickUnlock(accountID: record.accountID, forget: true)
     }
 
-    private func enrolQuickUnlock(account: AccountRecord, now: Date, carrying previous: QuickUnlockState?)
-        async throws
-    {
-        let epoch = lockEpoch
-        guard case .enrolled(let domainState) = await biometrics.enrolment() else {
-            throw VaultError.quickUnlockRefused(.biometryUnavailable)
-        }
-        let keys = try requireKeys(since: epoch)
+    /// Stores a fresh Local Unlock Key and the state that names it, for the enrolment `enrolled` and no other (F5.3).
+    ///
+    /// The Keychain binds the key to whoever is enrolled when it is stored, which may no longer be `enrolled`. So the
+    /// gate is asked again once the key is there and **before** the state is: only the two together open anything, and
+    /// the AutoFill extension, which cannot compare the enrolment, would open with them for a finger added meanwhile.
+    /// On any other answer both are deleted, whatever a `lock()` did in between, and the refusal is thrown.
+    ///
+    /// - Parameter previous: The state quick unlock is set up again from, which is replaced and never added: with it
+    ///   gone, quick unlock stays off. `nil` where the person turns it on.
+    private func enrolQuickUnlock(
+        account: AccountRecord, now: Date, under enrolled: Data, carrying previous: QuickUnlockState?
+    ) async throws {
+        let keys = try requireKeys()
         // After a step whose outcome could not be read, the key held may be the one from before: wrapped now, it would
         // open nothing at the first quick unlock.
         guard keys.accountUnlockKey.keyID == account.unlockKeyID else {
@@ -1392,7 +1416,7 @@ public actor VaultSession: SharesExecutor {
             failedAttempts: 0,
             appVersion: configuration.appVersion,
             credentialGeneration: account.credentialGeneration,
-            biometricDomainState: Data(domainState),
+            biometricDomainState: enrolled,
             unlockKeyID: localKey.keyID,
             accountUnlockKeyID: keys.accountUnlockKey.keyID,
             wrappedAccountUnlockKey: Data()
@@ -1408,21 +1432,31 @@ public actor VaultSession: SharesExecutor {
         try await keychain.store(
             localKey.material.extracting(0..<EncryptionKey.byteCount),
             for: .quickUnlockKey(accountID: account.accountID))
+        let enrolledNow = await biometrics.enrolment().name
+        guard enrolledNow == enrolled else {
+            try await suspendQuickUnlock(accountID: account.accountID, forget: true)
+            throw VaultError.quickUnlockRefused(enrolledNow == nil ? .biometryUnavailable : .enrolmentChanged)
+        }
+        guard previous == nil else {
+            // Turned off, or the account erased, since `previous` was read: nobody asked for it to come back.
+            if try await !replaceQuickUnlockState(state, accountID: account.accountID) {
+                try await suspendQuickUnlock(accountID: account.accountID, forget: false)
+            }
+            return
+        }
         var encoded = try state.encoded()
         try await keychain.store(SecureBytes(wiping: &encoded), for: .quickUnlockState(accountID: account.accountID))
     }
 
     /// After a password unlock or change: re-enrol with a fresh key if quick unlock was enrolled and the biometric
-    /// enrolment is unchanged; forget it if the enrolment changed (F5.3).
+    /// enrolment is unchanged, and still is once the key is stored; forget it if the enrolment changed (F5.3).
     private func refreshQuickUnlock(after now: Date, account: AccountRecord) async throws {
         guard let previous = try await loadQuickUnlockState(accountID: account.accountID) else { return }
-        guard case .enrolled(let domainState) = await biometrics.enrolment(),
-            Data(domainState) == previous.biometricDomainState
-        else {
+        guard let enrolled = await biometrics.enrolment().name, enrolled == previous.biometricDomainState else {
             try await suspendQuickUnlock(accountID: account.accountID, forget: true)
             return
         }
-        try await enrolQuickUnlock(account: account, now: now, carrying: previous)
+        try await enrolQuickUnlock(account: account, now: now, under: enrolled, carrying: previous)
     }
 
     /// Deletes the Local Unlock Key; with `forget`, also the state, so quick unlock is off until re-enabled.
@@ -1435,6 +1469,9 @@ public actor VaultSession: SharesExecutor {
         try await keychain.delete(.quickUnlockKey(accountID: accountID))
         if forget {
             try await keychain.delete(.quickUnlockState(accountID: accountID))
+            // Once more, for a key that `enrolQuickUnlock` stored between the two, with a state it still found. With
+            // the state gone it deletes its key itself.
+            try await keychain.delete(.quickUnlockKey(accountID: accountID))
         }
     }
 
@@ -1447,8 +1484,8 @@ public actor VaultSession: SharesExecutor {
         return QuickUnlockState(stored: bytes)
     }
 
-    /// Writes the count into the state that is there; `false`, and nothing written, where there is none. Only enrolling
-    /// adds a state: a count that did would turn quick unlock on again after it was turned off in another process.
+    /// Writes over the state that is there; `false`, and nothing written, where there is none. Only turning quick
+    /// unlock on adds a state: a count, or a setting up again, that did would undo its being turned off meanwhile.
     private func replaceQuickUnlockState(_ state: QuickUnlockState, accountID: UUID) async throws -> Bool {
         var encoded = try state.encoded()
         return try await keychain.replace(SecureBytes(wiping: &encoded), for: .quickUnlockState(accountID: accountID))
@@ -1751,6 +1788,7 @@ public actor VaultSession: SharesExecutor {
         // Only now: until it is forgotten no other account can be created, whose records the erasure would take.
         account = nil
         accountWrites &+= 1
+        accountErasures &+= 1
         registryView = nil
         var leftovers: [KeychainItem] = []
         do {

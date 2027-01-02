@@ -17,8 +17,11 @@ import WatchwordTestSupport
 actor CommitHookRecordStore: RecordStore {
     let base = InMemoryRecordStore()
     private var hook: (@Sendable () async -> Void)?
+    private var erasureHook: (@Sendable () async -> Void)?
 
     func beforeNextCommit(_ hook: @escaping @Sendable () async -> Void) { self.hook = hook }
+    /// As `beforeNextCommit`, for the erasure of everything.
+    func beforeErasing(_ hook: @escaping @Sendable () async -> Void) { erasureHook = hook }
 
     func loadAccount() async throws -> AccountRecord? { await base.loadAccount() }
     func record(_ key: RecordKey) async throws -> StoredRecord? { await base.record(key) }
@@ -34,7 +37,13 @@ actor CommitHookRecordStore: RecordStore {
         try await base.commit(change)
     }
 
-    func eraseAll() async throws { await base.eraseAll() }
+    func eraseAll() async throws {
+        if let erasureHook {
+            self.erasureHook = nil
+            await erasureHook()
+        }
+        await base.eraseAll()
+    }
 }
 
 /// What hooks running in another task saw, for the test to check afterwards.

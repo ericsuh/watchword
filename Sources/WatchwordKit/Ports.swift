@@ -41,11 +41,12 @@ public enum KeychainItem: Hashable, Sendable {
         }
     }
 
-    /// Every item an account may have, for erasing them all.
+    /// Every item an account may have, for erasing them all, in this order: the quick-unlock state before its key, so
+    /// that a setting up under way either finds no state and deletes its key, or stored its key before this one goes.
     public static func all(accountID: UUID) -> [KeychainItem] {
         [
-            .secretKey(accountID: accountID), .quickUnlockKey(accountID: accountID),
-            .quickUnlockState(accountID: accountID), .accountSigningKey(accountID: accountID),
+            .secretKey(accountID: accountID), .quickUnlockState(accountID: accountID),
+            .quickUnlockKey(accountID: accountID), .accountSigningKey(accountID: accountID),
             .deviceSigningKey(accountID: accountID), .deviceRegistryAnchor(accountID: accountID),
             .deviceLocalSecret(accountID: accountID),
         ]
@@ -89,9 +90,27 @@ public protocol KeychainStore: Sendable {
 /// What the device's biometric enrolment looks like right now.
 public enum BiometricEnrolment: Sendable, Hashable {
     /// Biometrics (or, on the Mac, a paired Watch) can authenticate. `domainState` changes whenever the enrolled set
-    /// changes (`LAContext.evaluatedPolicyDomainState`).
+    /// changes (`LAContext.domainState`, before iOS 18 and macOS 15 `evaluatedPolicyDomainState`).
     case enrolled(domainState: [UInt8])
     case unavailable
+
+    /// What the system says of an enrolment, as one answer (docs/02-architecture.md §10). `parts` are what may unlock:
+    /// the biometrics and, on a Mac, the paired companions, or the one state older systems have of both. Each is taken
+    /// by itself: `nil` is none of that kind, bytes are the name of what is enrolled, and empty bytes are something
+    /// that has no name, which could change unseen. With such a part, or with no part at all, there is nothing to hold
+    /// a key to. Otherwise the parts are joined as they are: the bytes that the states recorded so far hold.
+    package static func named(by parts: [Data?]) -> BiometricEnrolment {
+        let names = parts.compactMap { $0 }
+        guard !names.isEmpty, names.allSatisfy({ !$0.isEmpty }) else { return .unavailable }
+        return .enrolled(domainState: names.flatMap { Array($0) })
+    }
+
+    /// The domain state, where there is one to compare or record: an empty one names nothing, and two of them would
+    /// compare as the same enrolment.
+    var name: Data? {
+        guard case .enrolled(let domainState) = self, !domainState.isEmpty else { return nil }
+        return Data(domainState)
+    }
 }
 
 /// Biometric capability port. Production: `WatchwordAppleServices.LocalAuthenticationGate`.
